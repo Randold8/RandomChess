@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f3ec">
+  <title>Random Chess</title>
+  <link rel="stylesheet" href="/ui/styles.css">
+  <script type="module" src="/ui/lobby.ts"></script>
+</head>
+<body>
+  <div class="page">
+    <header class="masthead" id="masthead" hidden>
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">♞</span>
+        <div>
+          <h1>Random Chess</h1>
+          <p id="site-subtitle" hidden></p>
+        </div>
+      </div>
+      <div class="match-setup" id="local-setup" hidden>
+        <a class="button button-quiet material-link" href="/materials" target="_blank" rel="noopener">Pawn finish editor</a>
+        <label class="layout-label" for="board-layout">Next board</label>
+        <select class="layout-select" id="board-layout">
+          <option value="standard">Standard</option>
+          <option value="terrain">Raised &amp; lowered</option>
+        </select>
+        <button class="button button-outline" id="new-game" type="button">
+          <span aria-hidden="true">↻</span> New game
+        </button>
+      </div>
+      <button class="button button-outline" id="match-exit" type="button" hidden>Exit room</button>
+    </header>
+
+    <main class="title-screen" id="title-screen">
+      <div>
+        <span class="brand-mark" aria-hidden="true">♞</span>
+        <h1>Random Chess</h1>
+        <button class="button button-primary" id="open-browser" type="button">Browse rooms</button>
+      </div>
+    </main>
+
+    <p class="network-notice" id="network-notice" role="status" hidden></p>
+
+    <main class="lobby-panel" id="room-browser" hidden>
+      <div class="lobby-heading">
+        <h2>Public rooms</h2>
+        <div class="lobby-actions">
+          <button class="button button-quiet" id="browser-back" type="button">Back</button>
+          <button class="button button-primary" id="create-room" type="button" disabled>Create room</button>
+        </div>
+      </div>
+      <p id="room-list-status" role="status">Connecting…</p>
+      <ul class="room-list" id="room-list"></ul>
+    </main>
+
+    <main class="lobby-panel" id="waiting-room" hidden>
+      <div class="lobby-heading">
+        <div>
+          <h2 id="waiting-title"></h2>
+          <p id="waiting-status" role="status"></p>
+        </div>
+        <button class="button button-outline" id="waiting-exit" type="button">Exit room</button>
+      </div>
+      <div class="seats" id="seats"></div>
+      <div class="lobby-actions" id="seat-actions">
+        <button class="button button-quiet" id="release-seat" type="button">Spectate</button>
+        <button class="button button-primary" id="lock-seat" type="button">Lock in</button>
+      </div>
+    </main>
+
+    <main class="match" id="game" hidden>
+      <section class="board-section" aria-label="Chessboard">
+        <div class="board-frame" id="board-stage">
+          <canvas id="board-canvas" class="board-canvas" aria-hidden="true" hidden></canvas>
+          <div class="board" id="board" role="group" aria-label="Board squares"></div>
+        </div>
+        <div class="board-controls">
+          <p id="board-hint" aria-live="polite"></p>
+          <button class="button button-primary" id="play-card" type="button" hidden>Play card</button>
+          <button class="button button-quiet" id="cancel-selection" type="button" hidden>Cancel</button>
+          <button class="button button-quiet" id="flip-board" type="button">
+            <span aria-hidden="true">⇅</span> Flip board
+          </button>
+        </div>
+      </section>
+
+      <aside class="sidebar" aria-label="Match details">
+        <section class="turn-panel" aria-label="Match status" aria-live="polite" aria-atomic="true">
+          <span class="turn-piece piece" id="turn-piece" aria-hidden="true">♚</span>
+          <div>
+            <p class="turn-number" id="turn-number"></p>
+            <h2 id="turn-title"></h2>
+            <p class="turn-detail" id="turn-detail" hidden></p>
+          </div>
+        </section>
+
+        <section class="panel match-result" id="match-result" aria-labelledby="result-title" hidden>
+          <h2 id="result-title"></h2>
+          <p id="result-detail" role="status"></p>
+          <div class="lobby-actions" id="result-controls">
+            <div class="lobby-actions" id="result-actions">
+              <button class="button button-primary" id="rematch" type="button">Rematch</button>
+              <button class="button button-outline" id="end-match" type="button">End match</button>
+            </div>
+            <button class="button button-quiet" id="result-exit" type="button">Exit room</button>
+          </div>
+        </section>
+
+        <section class="panel hand-panel" aria-labelledby="hand-title">
+          <div class="panel-heading">
+            <h2 id="hand-title"></h2>
+            <span class="card-count" id="card-count"></span>
+          </div>
+          <div id="card-content"></div>
+        </section>
+
+        <section class="panel history-panel" aria-labelledby="history-title">
+          <div class="panel-heading"><h2 id="history-title">Move history</h2></div>
+          <p id="empty-history">Moves and card plays will appear here.</p>
+          <div class="history-scroll" id="history-scroll" hidden>
+            <table>
+              <thead><tr><th scope="col">Turn</th><th scope="col">White</th><th scope="col">Black</th></tr></thead>
+              <tbody id="move-history"></tbody>
+            </table>
+          </div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <dialog id="room-dialog" aria-labelledby="room-dialog-title">
+    <form id="room-form">
+      <h2 id="room-dialog-title"></h2>
+      <label id="room-name-label">Room name
+        <input id="room-name" name="name" maxlength="60" required>
+      </label>
+      <label><span id="password-label">Password</span>
+        <input id="room-password" name="password" type="password" maxlength="128" autocomplete="off">
+      </label>
+      <div class="lobby-actions">
+        <button class="button button-quiet" id="room-dialog-cancel" type="button">Cancel</button>
+        <button class="button button-primary" id="room-dialog-submit" type="submit"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="promotion" aria-labelledby="promotion-title">
+    <form method="dialog">
+      <h2 id="promotion-title">Promote your pawn</h2>
+      <div id="promotion-options" class="promotion-options"></div>
+      <button class="button button-outline" value="cancel">Cancel</button>
+    </form>
+  </dialog>
+</body>
+</html>

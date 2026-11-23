@@ -1,0 +1,387 @@
+import { closeOnlineMatch, openOnlineMatch, refreshOnlineControls, showOnlineTurn } from './app.ts';
+import type { Action, Color } from '../src/engine.ts';
+import { decodeTurn, encodeTurn, socketPath, socketProtocol } from '../src/multiplayer/packets.ts';
+import type { AcceptedPacket } from '../src/multiplayer/packets.ts';
+import type { RoomCommand, RoomEvent, RoomSummary, RoomView } from '../src/multiplayer/rooms.ts';
+
+function byId<Element extends HTMLElement = HTMLElement>(id: string): Element {
+  const element = document.getElementById(id);
+  if (!element) throw new Error('Missing element: ' + id);
+  return element as Element;
+}
+
+const title = byId('title-screen');
+const browser = byId('room-browser');
+const waiting = byId('waiting-room');
+const game = byId('game');
+const masthead = byId('masthead');
+const notice = byId('network-notice');
+const roomDialog = byId<HTMLDialogElement>('room-dialog');
+const roomForm = byId<HTMLFormElement>('room-form');
+const nameInput = byId<HTMLInputElement>('room-name');
+const passwordInput = byId<HTMLInputElement>('room-password');
+const listStatus = byId('room-list-status');
+const createRoom = byId<HTMLButtonElement>('create-room');
+const roomList = byId('room-list');
+const lockSeat = byId<HTMLButtonElement>('lock-seat');
+const releaseSeat = byId<HTMLButtonElement>('release-seat');
+const voteRematch = byId<HTMLButtonElement>('rematch');
+const resultPanel = byId('match-result');
+const local = location.pathname === '/local';
+
+let socket: WebSocket | null = null;
+let screen: 'title' | 'browser' = 'title';
+let rooms: RoomSummary[] = [];
+let room: RoomView | null = null;
+let joining: RoomSummary | null = null;
+let boardOpen = false;
+let receivedPly = 0;
+let pendingMove = false;
+let presentingTurn = false;
+let waitingForSync = false;
+let replay: { ply: number; turns: AcceptedPacket[] } | null = null;
+const queue: AcceptedPacket[] = [];
+
+function connected() {
+  return socket?.readyState === WebSocket.OPEN;
+}
+
+function ownColor(): Color | null {
+  if (room?.seats.white?.yours) return 'white';
+  if (room?.seats.black?.yours) return 'black';
+  return null;
+}
+
+function nameOf(color: Color): string {
+  return color === 'white' ? 'White' : 'Black';
+}
+
+function setNotice(message = '') {
+  notice.textContent = message;
+  notice.hidden = !message;
+}
+
+function send(command: RoomCommand) {
+  if (!connected() || !socket) {
+    setNotice('The connection is unavailable.');
+    return;
+  }
+  setNotice();
+  socket.send(JSON.stringify(command));
+}
+
+function submit(action: Action) {
+  if (!canSubmit() || !socket || room?.generation == null) return;
+  try {
+    const bytes = encodeTurn({ type: 'command', generation: room.generation, ply: receivedPly, action });
+    socket.send(bytes);
+    pendingMove = true;
+    setNotice();
+  } catch {
+    setNotice('The turn could not be sent.');
+  }
+}
+
+function canSubmit() {
+  return connected() && room?.phase === 'playing' && !pendingMove && !presentingTurn && !waitingForSync;
+}
+
+function clearBoardStream() {
+  if (boardOpen) closeOnlineMatch();
+  boardOpen = false;
+  receivedPly = 0;
+  pendingMove = false;
+  presentingTurn = false;
+  waitingForSync = false;
+  replay = null;
+  queue.length = 0;
+}
+
+function installBoard(turns: readonly AcceptedPacket[]) {
+  receivedPly = turns.length;
+  replay = null;
+  waitingForSync = false;
+  boardOpen = true;
+  render();
+  try {
+    openOnlineMatch({ color: ownColor(), canSubmit, submit }, turns);
+  } catch {
+    clearBoardStream();
+    setNotice('The match could not be loaded. Exit the room and rejoin to try again.');
+    render();
+  }
+}
+
+function acceptRoom(next: RoomView | null) {
+  const changedRoom = next?.id !== room?.id;
+  const changedMatch = next?.generation !== room?.generation;
+  room = next;
+  if (changedRoom || changedMatch) {
+    clearBoardStream();
+    setNotice();
+    if (roomDialog.open) roomDialog.close();
+    if (next?.generation != null) {
+      if (!next.ply) installBoard([]);
+      else waitingForSync = true;
+    }
+  }
+  render();
+}
+
+function requestSync() {
+  if (waitingForSync || !room?.generation) return;
+  clearBoardStream();
+  waitingForSync = true;
+  send({ type: 'sync' });
+  render();
+}
+
+function drainTurns() {
+  if (presentingTurn || !boardOpen || !queue.length) return;
+  const turn = queue.shift()!;
+  presentingTurn = true;
+  try {
+    showOnlineTurn(turn, () => {
+      presentingTurn = false;
+      pendingMove = false;
+      if (queue.length) drainTurns();
+      else {
+        refreshOnlineControls();
+        renderResult();
+      }
+    });
+  } catch {
+    requestSync();
+  }
+}
+
+function receiveTurn(bytes: ArrayBuffer) {
+  const turn = decodeTurn(new Uint8Array(bytes));
+  if (turn.type !== 'accepted' || !room || turn.generation !== room.generation) return;
+  if (replay) {
+    if (turn.ply !== replay.turns.length + 1) throw new Error('Incomplete replay');
+    replay.turns.push(turn);
+    if (turn.ply === replay.ply) installBoard(replay.turns);
+    return;
+  }
+  if (waitingForSync) return;
+  if (!boardOpen || turn.ply !== receivedPly + 1) {
+    requestSync();
+    return;
+  }
+  receivedPly = turn.ply;
+  queue.push(turn);
+  drainTurns();
+}
+
+function receiveEvent(event: RoomEvent) {
+  switch (event.type) {
+    case 'rooms':
+      rooms = event.rooms;
+      if (!browser.hidden) renderRooms();
+      break;
+    case 'room':
+      acceptRoom(event.room);
+      break;
+    case 'sync':
+      if (event.generation !== room?.generation) break;
+      if (!event.ply && boardOpen && receivedPly === 0) break;
+      clearBoardStream();
+      if (event.ply) {
+        waitingForSync = true;
+        replay = { ply: event.ply, turns: [] };
+        render();
+      } else installBoard([]);
+      break;
+    case 'error':
+      if (event.scope === 'turn') {
+        pendingMove = false;
+        if (boardOpen) refreshOnlineControls();
+      }
+      setNotice(event.message);
+      break;
+  }
+}
+
+function connect() {
+  if (socket && socket.readyState !== WebSocket.CLOSED) return;
+  const url = new URL(socketPath, location.href);
+  url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const connection = new WebSocket(url, socketProtocol);
+  connection.binaryType = 'arraybuffer';
+  socket = connection;
+  connection.addEventListener('open', () => {
+    setNotice();
+    render();
+  });
+  connection.addEventListener('message', event => {
+    try {
+      if (typeof event.data === 'string') receiveEvent(JSON.parse(event.data));
+      else receiveTurn(event.data);
+    } catch {
+      if (replay) {
+        clearBoardStream();
+        render();
+        setNotice('The match history could not be loaded.');
+      } else if (room?.generation) requestSync();
+      else setNotice('The server sent an unreadable message.');
+    }
+  });
+  connection.addEventListener('close', () => {
+    if (socket !== connection) return;
+    socket = null;
+    rooms = [];
+    acceptRoom(null);
+    if (roomDialog.open) roomDialog.close();
+    if (screen === 'browser') {
+      setNotice('Disconnected from the server. Reconnecting…');
+      window.setTimeout(() => { if (screen === 'browser') connect(); }, 1500);
+    }
+  });
+}
+
+function detail(text: string) {
+  const paragraph = document.createElement('p');
+  paragraph.textContent = text;
+  return paragraph;
+}
+
+function button(label: string, action: () => void) {
+  const element = document.createElement('button');
+  element.type = 'button';
+  element.className = 'button button-outline';
+  element.textContent = label;
+  element.addEventListener('click', action);
+  return element;
+}
+
+function renderRooms() {
+  createRoom.disabled = !connected();
+  listStatus.hidden = connected() && rooms.length > 0;
+  listStatus.textContent = connected() ? 'No public rooms yet.' : 'Connecting…';
+  roomList.replaceChildren(...rooms.map(summary => {
+    const item = document.createElement('li');
+    const content = document.createElement('div');
+    const name = document.createElement('strong');
+    name.textContent = summary.name;
+    const state = summary.phase === 'waiting' ? summary.seated + '/2 seats taken'
+      : summary.phase === 'playing' ? 'Match in progress' : 'Match finished';
+    content.append(name, detail(state + (summary.passwordRequired ? ' · Password required' : '')));
+    const label = summary.phase === 'waiting' && summary.seated < 2 ? 'Join' : 'Spectate';
+    item.append(content, button(label, () => {
+      if (summary.passwordRequired) promptRoom(summary);
+      else send({ type: 'join', roomId: summary.id });
+    }));
+    return item;
+  }));
+}
+
+function renderWaiting(current: RoomView) {
+  const color = ownColor();
+  const mySeat = color && current.seats[color];
+  byId('waiting-title').textContent = current.name;
+  byId('waiting-status').textContent = current.phase === 'waiting'
+    ? (current.seated + current.spectators === 1 ? 'Waiting for another player.' : 'Waiting for both players to lock in.')
+    : 'Loading the match…';
+  byId('seat-actions').hidden = current.phase !== 'waiting' || !mySeat;
+  lockSeat.textContent = mySeat && mySeat.ready ? 'Unlock' : 'Lock in';
+  releaseSeat.disabled = Boolean(mySeat && mySeat.ready);
+  byId('seats').replaceChildren(...(['white', 'black'] as const).map(side => {
+    const seat = current.seats[side];
+    const panel = document.createElement('section');
+    const heading = document.createElement('h3');
+    heading.textContent = nameOf(side);
+    panel.className = 'seat';
+    const state = seat ? (seat.yours ? 'You' : 'Player') + (seat.ready ? ' · Locked in' : ' · Choosing') : 'Open seat';
+    panel.append(heading, detail(state));
+    if (!seat && current.phase === 'waiting' && !(mySeat && mySeat.ready)) {
+      panel.append(button('Play ' + nameOf(side), () => send({ type: 'seat', color: side })));
+    }
+    return panel;
+  }));
+}
+
+function renderResult() {
+  const result = room?.result;
+  resultPanel.hidden = !result || !boardOpen || presentingTurn || queue.length > 0;
+  if (resultPanel.hidden || !room || !result) return;
+  const color = ownColor();
+  const mine = color ? room.seats[color] : null;
+  byId('result-title').textContent = result.type === 'checkmate' ? nameOf(result.winner) + ' wins' : 'Draw';
+  byId('result-detail').textContent = result.type === 'checkmate' ? 'Checkmate'
+    : result.type === 'stalemate' ? 'Stalemate' : 'Both players lost their last king';
+  byId('result-actions').hidden = !mine;
+  const opponent = color === 'white' ? room.seats.black : room.seats.white;
+  voteRematch.disabled = Boolean(mine?.rematch);
+  voteRematch.textContent = mine?.rematch ? 'Waiting for opponent' : opponent?.rematch ? 'Accept rematch' : 'Rematch';
+}
+
+function render() {
+  title.hidden = local || screen !== 'title';
+  masthead.hidden = !title.hidden;
+  browser.hidden = local || screen !== 'browser' || room !== null;
+  waiting.hidden = local || !room || boardOpen;
+  game.hidden = !local && !boardOpen;
+  byId('local-setup').hidden = !local;
+  byId('match-exit').hidden = local || !boardOpen;
+  const subtitle = byId('site-subtitle');
+  subtitle.hidden = !local && !boardOpen;
+  const color = ownColor();
+  subtitle.textContent = local ? 'Local two-player match'
+    : room ? room.name + (color ? ' · You play ' + nameOf(color) : ' · Spectating') : '';
+  if (!browser.hidden) renderRooms();
+  if (!waiting.hidden && room) renderWaiting(room);
+  renderResult();
+}
+
+function promptRoom(join: RoomSummary | null) {
+  joining = join;
+  roomForm.reset();
+  byId('room-dialog-title').textContent = join ? 'Join ' + join.name : 'Create room';
+  byId('room-name-label').hidden = join !== null;
+  nameInput.required = join === null;
+  passwordInput.required = join !== null;
+  byId('password-label').textContent = join ? 'Password' : 'Password (optional)';
+  byId('room-dialog-submit').textContent = join ? 'Join room' : 'Create room';
+  roomDialog.showModal();
+  (join ? passwordInput : nameInput).focus();
+}
+
+byId('open-browser').addEventListener('click', () => {
+  screen = 'browser';
+  connect();
+  render();
+  createRoom.focus();
+});
+byId('browser-back').addEventListener('click', () => {
+  screen = 'title';
+  setNotice();
+  render();
+  byId('open-browser').focus();
+});
+createRoom.addEventListener('click', () => promptRoom(null));
+byId('room-dialog-cancel').addEventListener('click', () => roomDialog.close());
+roomForm.addEventListener('submit', event => {
+  event.preventDefault();
+  const password = passwordInput.value;
+  const command: RoomCommand = joining ? { type: 'join', roomId: joining.id, password }
+    : { type: 'create', name: nameInput.value, password };
+  roomDialog.close();
+  send(command);
+});
+lockSeat.addEventListener('click', () => {
+  const color = ownColor();
+  const seat = color && room?.seats[color];
+  if (seat) send({ type: 'ready', ready: !seat.ready });
+});
+releaseSeat.addEventListener('click', () => send({ type: 'seat', color: null }));
+for (const id of ['match-exit', 'waiting-exit', 'result-exit']) {
+  byId(id).addEventListener('click', () => send({ type: 'leave' }));
+}
+voteRematch.addEventListener('click', () => {
+  if (room?.generation != null) send({ type: 'rematch', generation: room.generation });
+});
+byId('end-match').addEventListener('click', () => {
+  if (room?.generation != null) send({ type: 'end', generation: room.generation });
+});
+render();

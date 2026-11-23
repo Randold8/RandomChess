@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Topsy Turvy finish · Card Chess</title>
+  <link rel="stylesheet" href="/ui/styles.css">
+  <link rel="stylesheet" href="/ui/material-editor.css">
+  <script type="module" src="/ui/material-editor.ts"></script>
+</head>
+<body>
+  <div class="page material-page">
+    <header class="masthead">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">♟</span>
+        <div>
+          <h1>Topsy Turvy finish</h1>
+          <p>Card Chess material editor</p>
+        </div>
+      </div>
+      <a class="button button-outline material-link" href="/">Back to game</a>
+    </header>
+    <main class="material-editor">
+      <section class="panel material-preview" aria-labelledby="preview-heading">
+        <h2 id="preview-heading">Live preview</h2>
+        <div class="material-sides" aria-hidden="true">
+          <span>White</span><span>Black</span>
+        </div>
+        <figure>
+          <div class="board-frame material-stage" id="material-stage">
+            <canvas class="board-canvas" id="material-canvas" aria-label="Original pawns above, Topsy Turvy pawns below. White on the left and Black on the right." hidden></canvas>
+            <div class="material-fallback" id="material-fallback" aria-hidden="true" hidden>
+              <span class="piece white">♟</span><span class="piece black">♟</span>
+              <span class="piece white topsy-turvy" id="white-glyph">♟</span>
+              <span class="piece black topsy-turvy" id="black-glyph">♟</span>
+            </div>
+          </div>
+          <figcaption>Original pawns above. Your finish below.</figcaption>
+        </figure>
+        <p class="material-help" id="preview-help">Right-drag to look around. Scroll to zoom.</p>
+      </section>
+      <section class="panel material-controls" aria-labelledby="controls-heading" id="material-controls">
+        <div class="material-heading">
+          <h2 id="controls-heading">Finish settings</h2>
+          <button class="button button-quiet" id="reset-material" type="button">Reset preview</button>
+        </div>
+        <div class="pigment-controls">
+          <fieldset>
+            <legend>White pawn</legend>
+            <label class="color-field" for="white-tint"><span>Tint</span><input id="white-tint" type="color" value="#f09abc"></label>
+            <div class="range-field">
+              <label for="white-coverage">Coverage</label>
+              <output id="white-coverage-value" for="white-coverage">42%</output>
+              <input id="white-coverage" type="range" min="0" max="100" value="42">
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>Black pawn</legend>
+            <label class="color-field" for="black-tint"><span>Tint</span><input id="black-tint" type="color" value="#c75282"></label>
+            <div class="range-field">
+              <label for="black-coverage">Coverage</label>
+              <output id="black-coverage-value" for="black-coverage">24%</output>
+              <input id="black-coverage" type="range" min="0" max="100" value="24">
+            </div>
+          </fieldset>
+        </div>
+        <p class="material-help">Lower coverage lets more of the original piece color show through.</p>
+        <fieldset class="surface-controls">
+          <legend>Surface</legend>
+          <div class="range-field">
+            <label for="coat-gloss">Gloss</label>
+            <output id="coat-gloss-value" for="coat-gloss">37%</output>
+            <input id="coat-gloss" type="range" min="0" max="100" value="37">
+          </div>
+          <div class="range-field">
+            <label for="coat-roughness">Roughness</label>
+            <output id="coat-roughness-value" for="coat-roughness">49%</output>
+            <input id="coat-roughness" type="range" min="0" max="100" value="49">
+          </div>
+          <div class="range-field">
+            <label for="coat-metallic">Metallic</label>
+            <output id="coat-metallic-value" for="coat-metallic">0%</output>
+            <input id="coat-metallic" type="range" min="0" max="100" value="0">
+          </div>
+          <div class="range-field">
+            <label for="coat-translucency" title="Lets the board show through and adds angle-dependent reflections">Translucency</label>
+            <output id="coat-translucency-value" for="coat-translucency">22%</output>
+            <input id="coat-translucency" type="range" min="0" max="100" value="22">
+          </div>
+        </fieldset>
+        <fieldset class="bubble-controls">
+          <legend>Bubbles</legend>
+          <p class="material-help">The outline follows each pawn’s tint. Set the rate to zero to turn bubbles off.</p>
+          <div class="bubble-fields" id="bubble-fields"></div>
+        </fieldset>
+        <div class="material-export">
+          <div class="material-heading">
+            <label for="material-json">Material JSON</label>
+            <button class="button button-primary" id="copy-material" type="button">Copy JSON</button>
+          </div>
+          <textarea id="material-json" readonly rows="6" spellcheck="false"></textarea>
+          <p class="material-help" id="copy-status" role="status"></p>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>
