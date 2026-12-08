@@ -3,6 +3,7 @@ import type { Action, Color, PieceColor, Square } from '../src/engine.ts';
 import type { ChessdlePattern } from '../src/rules/chessdle.ts';
 import { decodeTurn, encodeTurn, socketPath, socketProtocol } from '../src/multiplayer/packets.ts';
 import type { AcceptedPacket } from '../src/multiplayer/packets.ts';
+import { roomCodeFromHash } from '../src/multiplayer/rooms.ts';
 import type { ChessdleReply, GameMode, RoomCommand, RoomEvent, RoomSummary, RoomView } from '../src/multiplayer/rooms.ts';
 
 function byId<Element extends HTMLElement = HTMLElement>(id: string): Element {
@@ -36,8 +37,10 @@ const local = location.pathname === new URL('local', gameBase).pathname;
 let socket: WebSocket | null = null;
 let screen: 'title' | 'browser' = 'title';
 let rooms: RoomSummary[] = [];
+let pendingRoomCode: string | null = null;
 let room: RoomView | null = null;
 let joining: RoomSummary | null = null;
+let joiningFromLink = false;
 let boardOpen = false;
 let receivedPly = 0;
 let pendingMove = false;
@@ -67,6 +70,38 @@ function modeName(mode: GameMode) {
 function setNotice(message = '') {
   notice.textContent = message;
   notice.hidden = !message;
+}
+
+function setRoomHash(code: string | null) {
+  const url = new URL(location.href);
+  url.hash = code ?? '';
+  if (url.href !== location.href) history.replaceState(history.state, '', url);
+}
+
+function joinRoomFromLink() {
+  if (!pendingRoomCode || !connected()) return;
+  const roomId = pendingRoomCode;
+  pendingRoomCode = null;
+  send({ type: 'join', roomId, switchRoom: true });
+}
+
+function followRoomLink() {
+  if (local) return;
+  const code = roomCodeFromHash(location.hash);
+  pendingRoomCode = null;
+  if (!location.hash || code === room?.id) return;
+  if (!code) {
+    setNotice('Room links use a four-character code.');
+    if (room) setRoomHash(room.id);
+    return;
+  }
+
+  pendingRoomCode = code;
+  screen = 'browser';
+  if (roomDialog.open) roomDialog.close();
+  connect();
+  joinRoomFromLink();
+  render();
 }
 
 function send(command: RoomCommand) {
@@ -141,6 +176,8 @@ function acceptRoom(next: RoomView | null) {
   const changedRoom = next?.id !== room?.id;
   const changedMatch = next?.generation !== room?.generation;
   room = next;
+  if (next) screen = 'browser';
+  if (changedRoom) setRoomHash(next?.id ?? null);
   const nextColor = ownColor();
   if (changedRoom || previousColor !== nextColor) {
     drawVote.value = String((nextColor && next?.seats[nextColor]?.drawVote) || drawVote.defaultValue);
@@ -212,6 +249,9 @@ function receiveEvent(event: RoomEvent) {
     case 'room':
       acceptRoom(event.room);
       break;
+    case 'roomPasswordRequired':
+      if (roomCodeFromHash(location.hash) === event.room.id) promptRoom(event.room, true);
+      break;
     case 'sync':
       if (event.generation !== room?.generation) break;
       if (!event.ply && boardOpen && receivedPly === 0) break;
@@ -229,7 +269,7 @@ function receiveEvent(event: RoomEvent) {
       if (event.scope === 'turn') {
         pendingMove = false;
         if (boardOpen) refreshOnlineControls();
-      }
+      } else if (room) setRoomHash(room.id);
       setNotice(event.message);
       break;
   }
@@ -245,6 +285,7 @@ function connect() {
   connection.addEventListener('open', () => {
     setNotice();
     render();
+    joinRoomFromLink();
   });
   connection.addEventListener('message', event => {
     try {
@@ -358,6 +399,7 @@ function render() {
   waiting.hidden = local || !room || boardOpen;
   game.hidden = !local && !boardOpen;
   byId('local-setup').hidden = !local;
+  byId('online-room-actions').hidden = local || !room;
   byId('match-exit').hidden = local || !boardOpen;
   const subtitle = byId('site-subtitle');
   subtitle.hidden = !local && !boardOpen;
@@ -371,8 +413,9 @@ function render() {
   renderResult();
 }
 
-function promptRoom(join: RoomSummary | null) {
+function promptRoom(join: RoomSummary | null, fromLink = false) {
   joining = join;
+  joiningFromLink = fromLink;
   roomForm.reset();
   byId('room-dialog-title').textContent = join ? 'Join ' + join.name : 'Create room';
   byId('room-name-label').hidden = join !== null;
@@ -392,17 +435,28 @@ byId('open-browser').addEventListener('click', () => {
   createRoom.focus();
 });
 byId('browser-back').addEventListener('click', () => {
+  pendingRoomCode = null;
+  setRoomHash(null);
   screen = 'title';
   setNotice();
   render();
   byId('open-browser').focus();
 });
 createRoom.addEventListener('click', () => promptRoom(null));
-byId('room-dialog-cancel').addEventListener('click', () => roomDialog.close());
+function cancelRoomPrompt() {
+  if (joiningFromLink && room) setRoomHash(room.id);
+}
+roomDialog.addEventListener('cancel', cancelRoomPrompt);
+byId('room-dialog-cancel').addEventListener('click', () => {
+  cancelRoomPrompt();
+  roomDialog.close();
+});
 roomForm.addEventListener('submit', event => {
   event.preventDefault();
   const password = passwordInput.value;
-  const command: RoomCommand = joining ? { type: 'join', roomId: joining.id, password }
+  const command: RoomCommand = joining ? {
+    type: 'join', roomId: joining.id, password, ...(joiningFromLink && { switchRoom: true }),
+  }
     : { type: 'create', name: nameInput.value, mode: modeInput.value as GameMode, password };
   roomDialog.close();
   send(command);
@@ -416,6 +470,18 @@ lockSeat.addEventListener('click', () => {
   } else send({ type: 'ready', ready: !seat.ready });
 });
 releaseSeat.addEventListener('click', () => send({ type: 'seat', color: null }));
+byId('copy-room-link').addEventListener('click', async () => {
+  if (!room) return;
+  const url = new URL(gameBase);
+  url.hash = room.id;
+  try {
+    await navigator.clipboard.writeText(url.href);
+    setNotice('Room link copied.');
+  } catch {
+    if (room) setRoomHash(room.id);
+    setNotice('Copy the room link from your address bar.');
+  }
+});
 for (const id of ['match-exit', 'waiting-exit', 'result-exit']) {
   byId(id).addEventListener('click', () => send({ type: 'leave' }));
 }
@@ -425,4 +491,6 @@ voteRematch.addEventListener('click', () => {
 byId('end-match').addEventListener('click', () => {
   if (room?.generation != null) send({ type: 'end', generation: room.generation });
 });
+window.addEventListener('hashchange', followRoomLink);
 render();
+followRoomLink();

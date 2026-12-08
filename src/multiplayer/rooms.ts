@@ -1,6 +1,10 @@
 import type { Color, GameStatus, Square } from '../engine.ts';
 import type { ChessdlePattern, ChessdleView } from '../rules/chessdle.ts';
 
+export function roomCodeFromHash(hash: string): string | null {
+  return /^#([A-Za-z0-9_-]{4})$/.exec(hash)?.[1] ?? null;
+}
+
 export type GameMode = 'testing' | 'random';
 export type RoomPhase = 'waiting' | 'playing' | 'finished';
 
@@ -28,7 +32,7 @@ export type ChessdleReply = { type: 'chessdleStart' | 'chessdleContinue' | 'ches
 
 export type RoomCommand =
   | { type: 'create'; name: string; mode?: GameMode; password?: string }
-  | { type: 'join'; roomId: string; password?: string }
+  | { type: 'join'; roomId: string; password?: string; switchRoom?: true }
   | { type: 'seat'; color: Color | null }
   | { type: 'ready'; ready: boolean; drawVote?: number }
   | { type: 'leave' }
@@ -40,6 +44,7 @@ export type RoomCommand =
 export type RoomEvent =
   | { type: 'rooms'; rooms: RoomSummary[] }
   | { type: 'room'; room: RoomView | null }
+  | { type: 'roomPasswordRequired'; room: RoomSummary }
   | { type: 'sync'; generation: number; ply: number }
   | { type: 'chessdle'; generation: number; sequence: number; view: ChessdleView }
   | { type: 'error'; scope: 'room' | 'turn'; message: string };

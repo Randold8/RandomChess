@@ -39,7 +39,7 @@ export type BoardFrame = Readonly<{
   view: Color;
 }>;
 type BubbleEmitter = { piece: DisplayPiece; x: number; y: number; z: number };
-type DragModel = { piece: DisplayPiece; x: number; y: number; target: Square | null };
+type DragModel = { piece: DisplayPiece; x: number; y: number; target: Square | null; landing?: { square: Square; progress: number } };
 type Mesh = { buffer: WebGLBuffer; vertices: number };
 type ElevationFrame = { start: TerrainChanges; heights: TileHeights; progress: number };
 type ShatterFrame = {
@@ -449,6 +449,7 @@ export interface BoardScene {
   resetCamera(): void;
   cancelAnimation(): void;
   drag(source: Square, clientX: number, clientY: number, target: Square | null): void;
+  settleDrag(clientX: number, clientY: number, target: Square, progress: number): void;
   endDrag(): void;
 }
 
@@ -1128,16 +1129,24 @@ function makeScene(
     if (drag) {
       const side = flipped ? -1 : 1;
       const model = drag.piece;
-      const x = (drag.x - left - width / 2) / size * side;
-      const z = ((drag.y - top - height * centerY) / size + 0.45 * elevation) / boardHeight * side;
+      let x = (drag.x - left - width / 2) / size * side;
+      let y = 0.15;
+      let z = ((drag.y - top - height * centerY) / size + 0.45 * elevation) / boardHeight * side;
+      if (drag.landing) {
+        const rest = positionAt(drag.landing.square);
+        const { progress } = drag.landing;
+        x += (rest.x - x) * progress;
+        y += (rest.y - y) * progress;
+        z += (rest.z - z) * progress;
+      }
       rotateModel(pieceYaw(model, frame.orientation));
       gl.clear(gl.DEPTH_BUFFER_BIT);
-      if (model.topsyTurvy && coatTranslucency > 0) submitTranslucentPiece(model, x, 0.15, z);
-      else submitPiece(model, x, 0.15, z);
+      if (model.topsyTurvy && coatTranslucency > 0) submitTranslucentPiece(model, x, y, z);
+      else submitPiece(model, x, y, z);
       rotateModel(0);
-      submitCrown(model, { x, y: 0.15, z }, crownBob);
-      submitStars([model], () => ({ x, y: 0.15, z }), angle, seconds);
-      if (model.topsyTurvy) submitBubbles([{ piece: model, x, y: 0.15, z }], angle);
+      submitCrown(model, { x, y, z }, crownBob);
+      submitStars([model], () => ({ x, y, z }), angle, seconds);
+      if (model.topsyTurvy) submitBubbles([{ piece: model, x, y, z }], angle);
     }
   }
 
@@ -1557,6 +1566,11 @@ function makeScene(
       const piece = current?.pieces.find(item => item.square === source);
       if (!piece) return;
       drag = { piece, x: clientX, y: clientY, target };
+      redraw();
+    },
+    settleDrag(clientX, clientY, target, progress) {
+      if (!drag) return;
+      drag = { piece: drag.piece, x: clientX, y: clientY, target: null, landing: { square: target, progress } };
       redraw();
     },
     endDrag() {

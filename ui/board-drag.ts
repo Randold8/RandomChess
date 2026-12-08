@@ -1,10 +1,16 @@
 import type { Square } from '../src/engine.ts';
 
-type DragVisual = { move(x: number, y: number, target: Square | null): void; remove(): void };
+type DragVisual = {
+  move(x: number, y: number, target: Square | null): void;
+  settle(x: number, y: number, target: HTMLButtonElement, progress: number): void;
+  remove(): void;
+};
+type DropPreview = { finish(done: () => void): void; cancel(): void };
+export type SettleDrop = () => DropPreview;
 
 type DragHooks = {
   begin(source: Square): ReadonlySet<Square>;
-  drop(destination: Square): void;
+  drop(destination: Square, settle: SettleDrop): void;
   visual?(source: Square): DragVisual | undefined;
 };
 
@@ -22,6 +28,7 @@ type Gesture = {
 };
 
 const dragThreshold = 5;
+const dropDuration = 80;
 
 function floatingGlyph(button: HTMLButtonElement): DragVisual | undefined {
   const glyph = button.querySelector<HTMLElement>('.piece');
@@ -38,6 +45,11 @@ function floatingGlyph(button: HTMLButtonElement): DragVisual | undefined {
     move(x, y) {
       piece.style.left = x + 'px';
       piece.style.top = y + 'px';
+    },
+    settle(x, y, target, progress) {
+      const box = target.getBoundingClientRect();
+      piece.style.left = x + (box.left + box.width / 2 - x) * progress + 'px';
+      piece.style.top = y + (box.top + box.height / 2 - y) * progress + 'px';
     },
     remove: () => piece.remove(),
   };
@@ -58,22 +70,26 @@ export function connectBoardDrag(board: HTMLElement, hooks: DragHooks): () => vo
     return button && active.targets.has(button.dataset.square as Square) ? button : null;
   }
 
-  function cancel() {
+  function endGesture(keepVisual = false) {
     const previous = gesture;
     gesture = null;
     if (!previous) return;
 
     if (previous.active) {
       suppressClick = true;
-      previous.active.visual.remove();
+      if (!keepVisual) {
+        previous.active.visual.remove();
+        previous.button.classList.remove('drag-source');
+      }
       previous.active.hovered?.classList.remove('drop-target');
-      previous.button.classList.remove('drag-source');
       board.classList.remove('dragging');
     }
     if (previous.button.hasPointerCapture(previous.pointerId)) {
       previous.button.releasePointerCapture(previous.pointerId);
     }
   }
+
+  const cancel = () => endGesture();
 
   board.addEventListener('pointerdown', event => {
     if (!event.isPrimary || event.button !== 0 || gesture) return;
@@ -117,9 +133,55 @@ export function connectBoardDrag(board: HTMLElement, hooks: DragHooks): () => vo
 
   board.addEventListener('pointerup', event => {
     if (!gesture || event.pointerId !== gesture.pointerId) return;
-    const target = gesture.active && destination(event, gesture.active);
-    cancel();
-    if (target) hooks.drop(target.dataset.square as Square);
+    const { active, button } = gesture;
+    const target = active && destination(event, active);
+    if (!active || !target) {
+      cancel();
+      return;
+    }
+
+    endGesture(true);
+    const { visual } = active;
+    const { clientX, clientY } = event;
+    function remove() {
+      visual.remove();
+      button.classList.remove('drag-source');
+    }
+
+    let settling = false;
+    try {
+      hooks.drop(target.dataset.square as Square, () => {
+        settling = true;
+        const started = performance.now();
+        let frame = 0;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const step = (now: number) => {
+          const t = Math.min(1, Math.max(0, (now - started) / dropDuration));
+          visual.settle(clientX, clientY, target, 1 - (1 - t) ** 2);
+          frame = t < 1 ? requestAnimationFrame(step) : 0;
+        };
+        function cancelDrop() {
+          cancelAnimationFrame(frame);
+          clearTimeout(timer);
+          remove();
+        }
+        step(started);
+        return {
+          finish(done) {
+            const complete = () => {
+              cancelDrop();
+              done();
+            };
+            const remaining = started + dropDuration - performance.now();
+            if (remaining > 0 && !document.hidden) timer = setTimeout(complete, remaining);
+            else complete();
+          },
+          cancel: cancelDrop,
+        };
+      });
+    } finally {
+      if (!settling) remove();
+    }
   });
 
   function cancelPointer(event: PointerEvent) {

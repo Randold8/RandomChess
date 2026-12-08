@@ -8,7 +8,15 @@ import type { Action, Square } from '../src/engine.ts';
 import { newMatch, replayTurn } from '../src/multiplayer/game.ts';
 import { decodeTurn, encodeTurn, socketPath, socketProtocol } from '../src/multiplayer/packets.ts';
 import type { AcceptedPacket } from '../src/multiplayer/packets.ts';
+import { roomCodeFromHash } from '../src/multiplayer/rooms.ts';
 import type { RoomCommand, RoomEvent } from '../src/multiplayer/rooms.ts';
+
+test('room links preserve all four case-sensitive Base64URL characters', () => {
+  assert.equal(roomCodeFromHash(new URL('https://example.test/random-chess/#Az-_').hash), 'Az-_');
+  for (const hash of ['', '#abc', '#abcde', '#A+/0', '#Az%2D_']) {
+    assert.equal(roomCodeFromHash(hash), null);
+  }
+});
 
 test('binary packets keep ordinary moves to five bytes and encode extensions', () => {
   const base = { type: 'command', generation: 3, ply: 42 } as const;
@@ -211,7 +219,7 @@ test('a subpath deployment serves its pages and supports a full multiplayer room
       assert.equal((await fetch(url, { method: 'HEAD' })).status, 200, url.href);
     }
   }
-  for (const module of ['ui/chessdle.ts', 'ui/stars-motion.ts', 'src/engine.ts', 'src/models/chess-models.ts']) {
+  for (const module of ['ui/chessdle.ts', 'ui/stars-motion.ts', 'src/engine.ts', 'src/models/chess-models.ts', 'src/multiplayer/rooms.ts']) {
     const response = await fetch(origin + basePath + '/' + module, { method: 'HEAD' });
     assert.equal(response.status, 200, module);
     assert.match(response.headers.get('content-type')!, /^text\/javascript/);
@@ -231,6 +239,11 @@ test('a subpath deployment serves its pages and supports a full multiplayer room
   const { room } = await white.take('room');
   assert.ok(room);
   const id = room.id;
+  assert.match(id, /^[A-Za-z0-9_-]{4}$/);
+  const inviteUrl = new URL(origin + basePath + '/');
+  inviteUrl.hash = id;
+  const inviteCode = roomCodeFromHash(inviteUrl.hash);
+  assert.equal(inviteCode, id);
   assert.equal(room.phase, 'waiting');
   assert.equal(room.mode, 'testing');
   const { rooms } = await black.take('rooms', message => message.rooms.some(room => room.id === id));
@@ -238,7 +251,7 @@ test('a subpath deployment serves its pages and supports a full multiplayer room
   assert.doesNotMatch(JSON.stringify(rooms), /some password|digest|salt/);
   black.send({ type: 'join', roomId: id, password: 'incorrect' });
   assert.match((await black.take('error')).message, /Incorrect/);
-  black.send({ type: 'join', roomId: id, password: 'some password' });
+  black.send({ type: 'join', roomId: inviteCode, switchRoom: true, password: 'some password' });
   await black.take('room', message => message.room?.spectators === 2);
   white.send({ type: 'seat', color: 'white' });
   await white.take('room', message => message.room?.seats.white?.yours === true);
@@ -271,8 +284,23 @@ test('a subpath deployment serves its pages and supports a full multiplayer room
     assert.deepEqual(await black.take('accepted', turn => turn.ply === accepted.ply), accepted);
     local = replayTurn(local, accepted);
     if (index === 2) {
-      viewer.send({ type: 'join', roomId: id, password: 'some password' });
-      await viewer.take('room', message => message.room?.phase === 'playing' && message.room.spectators === 1);
+      viewer.send({ type: 'create', name: 'Waiting room' });
+      const waiting = await viewer.take('room');
+      assert.ok(waiting.room);
+      assert.notEqual(waiting.room.id, id);
+      const missingCode = ['aaaa', 'bbbb', 'cccc'].find(code => code !== id && code !== waiting.room?.id)!;
+      viewer.send({ type: 'join', roomId: missingCode, switchRoom: true });
+      assert.match((await viewer.take('error')).message, /no longer open/);
+      viewer.send({ type: 'join', roomId: inviteCode, switchRoom: true });
+      assert.equal((await viewer.take('roomPasswordRequired')).room.id, id);
+      viewer.send({ type: 'join', roomId: inviteCode, switchRoom: true, password: 'incorrect' });
+      assert.match((await viewer.take('error')).message, /Incorrect/);
+      viewer.send({ type: 'sync' });
+      assert.equal((await viewer.take('room')).room?.id, waiting.room.id);
+      viewer.send({ type: 'join', roomId: inviteCode, switchRoom: true, password: 'some password' });
+      const joined = await viewer.take('room', message => message.room?.phase === 'playing' && message.room.spectators === 1);
+      assert.equal(joined.room?.seats.white?.yours, false);
+      assert.equal(joined.room?.seats.black?.yours, false);
       assert.equal((await viewer.take('sync')).ply, 3);
       let late = newMatch();
       for (let ply = 1; ply <= 3; ply++) late = replayTurn(late, await viewer.take('accepted', turn => turn.ply === ply));

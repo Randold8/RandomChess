@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
+import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { WebSocket, WebSocketServer } from 'ws';
 import { applyAction, chessdleCard, gameStatus, isSquare, publicGameStatus } from './src/engine.ts';
@@ -119,7 +119,7 @@ export function attachMultiplayer(server, basePath = '') {
     }
   }
 
-  function leave(client) {
+  function leave(client, notify = true) {
     const room = client.room;
     if (!room) return;
     room.members.delete(client);
@@ -129,7 +129,7 @@ export function attachMultiplayer(server, basePath = '') {
       room.seats[color] = null;
       wait(room);
     }
-    send(client, { type: 'room', room: null });
+    if (notify) send(client, { type: 'room', room: null });
     if (room.members.size) publish(room);
     else {
       rooms.delete(room.id);
@@ -185,8 +185,12 @@ export function attachMultiplayer(server, basePath = '') {
       const salt = password ? randomBytes(16) : null;
       const digest = salt ? await derivePassword(password, salt, 32) : null;
       if (!clients.has(client)) return;
+      let id;
+      do {
+        id = randomBytes(3).toString('base64url');
+      } while (rooms.has(id));
       const created = {
-        id: randomUUID(), name, mode, password: salt ? { salt, digest } : null, generation: 0, match: null,
+        id, name, mode, password: salt ? { salt, digest } : null, generation: 0, match: null,
         members: new Set(), seats: { white: null, black: null },
       };
       rooms.set(created.id, created);
@@ -194,17 +198,24 @@ export function attachMultiplayer(server, basePath = '') {
       return;
     }
     if (message?.type === 'join') {
-      requireCondition(!room, 'Leave your current room first.');
+      const switching = message.switchRoom === true;
+      requireCondition(!room || switching, 'Leave your current room first.');
       const destination = rooms.get(message.roomId);
       requireCondition(destination, 'This room is no longer open.');
+      if (destination === room) return;
       const password = readPassword(message.password);
       if (destination.password) {
+        if (!password && switching) {
+          send(client, { type: 'roomPasswordRequired', room: summary(destination) });
+          return;
+        }
         const { salt, digest } = destination.password;
         requireCondition(password, 'Enter the room password.');
         requireCondition(timingSafeEqual(await derivePassword(password, salt, 32), digest), 'Incorrect room password.');
       }
       if (!clients.has(client)) return;
       requireCondition(rooms.get(destination.id) === destination, 'This room is no longer open.');
+      if (room) leave(client, false);
       join(destination, client);
       return;
     }

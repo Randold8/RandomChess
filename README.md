@@ -13,6 +13,8 @@ node server.mjs
 
 Open [Random Chess](http://127.0.0.1:4173/) in two tabs or browser windows. Create a publicly listed room with an optional password and join it from the other window. Claim opposite colors and lock in. Other windows can join the same room as spectators. Closing a seated player's connection returns the room to waiting and opens their seat. After a game, both players can vote to rematch, or either can end the match and return the room to waiting.
 
+Use **Copy room link** in a room to share its four-character, case-sensitive code. Opening a link such as `/random-chess/#Az-_` joins the room directly. You can claim an open seat before a match begins, or watch as a spectator once it has started. Password-protected rooms still ask for their password.
+
 The server listens on `127.0.0.1:4173` by default. Set `HOST` and `PORT` to change the listener. Set `BASE_PATH` to mount the game at a path such as `/random-chess`. If using an HTTPS reverse proxy, preserve the browser's Host header and forward WebSocket upgrades at `/play-socket` under that base path. Rooms and matches live in memory on one server process and reset when it restarts.
 
 **Testing** starts both players with one copy of every room card. **Random** starts with empty hands. Each player votes for the number of their own turns between draws when locking in. The match uses the mean of the votes and flips a coin if the mean falls between two integers. Players draw privately from one shared deck without replacement. The first refill swaps the players’ previous card pools. When those pools run out, the next refill opens a fresh shared deck and repeats the cycle.

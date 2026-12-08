@@ -6,6 +6,7 @@ import {
 } from '../src/engine.ts';
 import type { Action, Board, Card, CardAction, Color, EffectBurst, EffectMove, GameState, Movement, Piece, PieceColor, PieceView, Promotion, ScheduledEffect, Square, TerrainChanges } from '../src/engine.ts';
 import { connectBoardDrag, connectCameraDrag } from './board-drag.ts';
+import type { SettleDrop } from './board-drag.ts';
 import { illustration } from './illustrations.ts';
 import { assignPieceNames } from './piece-names.ts';
 import { pieceProfile, profileCenter, profileRadius } from './piece-profile.ts';
@@ -184,7 +185,8 @@ let finishTurnMotion: (() => void) | null = null;
 let cancelFlatTravel: (() => void) | null = null;
 let deferredTurn: (() => void) | null = null;
 let cameraMotion: 'held' | 'returning' | null = null;
-const boardBusy = () => turnMotion !== null || cameraMotion !== null;
+let pendingDrop: ReturnType<SettleDrop> | undefined;
+const boardBusy = () => turnMotion !== null || cameraMotion !== null || pendingDrop !== undefined;
 const canPlayTurn = () => !online || (online.color === state.turn && online.canSubmit());
 let selected: Square | null = null;
 let focusedSquare: Square = 'e2';
@@ -1714,7 +1716,28 @@ function presentTurn(action: Action, next: GameState, animateMovement = false, c
   else done();
 }
 
-function commit(action: Action) {
+function startDrop(settle?: SettleDrop) {
+  if (settle && !prefersReducedMotion()) pendingDrop = settle();
+}
+
+function finishDrop(done: () => void) {
+  if (!pendingDrop) {
+    done();
+    return;
+  }
+  renderSelection();
+  pendingDrop.finish(() => {
+    pendingDrop = undefined;
+    done();
+  });
+}
+
+function cancelPendingDrop() {
+  pendingDrop?.cancel();
+  pendingDrop = undefined;
+}
+
+function commit(action: Action, settle?: SettleDrop) {
   if (!canPlayTurn() || boardBusy()) return;
   if (action.type === 'playCard' && action.card === chessdleCard && action.target) {
     const target = action.target;
@@ -1746,9 +1769,14 @@ function commit(action: Action) {
   }
   if (online) {
     online.submit(action);
-    clearSelection();
+    startDrop(settle);
+    if (!pendingDrop) clearSelection();
     renderGame();
-  } else presentTurn(action, applyAction(state, action));
+  } else {
+    const next = applyAction(state, action);
+    startDrop(settle);
+    finishDrop(() => presentTurn(action, next));
+  }
 }
 
 export function showChessdle(sequence: number, view: ChessdleView) {
@@ -1767,6 +1795,7 @@ function replyChessdle(sequence: number, command: ChessdleReply) {
 }
 
 function resetMatchPresentation() {
+  cancelPendingDrop();
   localChessdle?.close();
   localChessdle = null;
   chessdleUpdate = null;
@@ -1811,7 +1840,7 @@ export function openOnlineMatch(controls: OnlineControls, turns: readonly Accept
 export function showOnlineTurn(turn: AcceptedPacket, done: () => void) {
   const fromAnotherPlayer = online?.color !== state.turn;
   const next = replayTurn(state, turn, online?.draw);
-  const show = () => presentTurn(turn.action, next, fromAnotherPlayer, done);
+  const show = () => finishDrop(() => presentTurn(turn.action, next, fromAnotherPlayer, done));
   if (cameraMotion) deferredTurn = show;
   else show();
 }
@@ -1829,6 +1858,7 @@ export function closeOnlineMatch() {
 }
 
 export function refreshOnlineControls() {
+  if (online?.canSubmit()) cancelPendingDrop();
   renderHand();
   renderSelection();
 }
@@ -1900,7 +1930,7 @@ function selectCardSquare(card: Card, square: Square) {
   else renderSelection();
 }
 
-function selectSquare(square: Square) {
+function selectSquare(square: Square, settle?: SettleDrop) {
   if (boardBusy() || !canPlayTurn()) return;
   if (status.type !== 'playing') return;
   if (cardSelected) {
@@ -1911,16 +1941,24 @@ function selectSquare(square: Square) {
   if (choices?.length) {
     const first = choices[0];
     if (first.type === 'jump') {
-      jumpPath.push(square);
-      if (first.path.length > jumpPath.length) renderSelection();
-      else commit(first);
+      if (first.path.length === jumpPath.length + 1) commit(first, settle);
+      else {
+        startDrop(settle);
+        finishDrop(() => {
+          jumpPath.push(square);
+          renderSelection();
+        });
+      }
     } else if (first.type === 'move' && first.step && !rookStepFrom) {
-      rookStepFrom = square;
-      renderSelection();
+      startDrop(settle);
+      finishDrop(() => {
+        rookStepFrom = square;
+        renderSelection();
+      });
     } else if (first.type === 'move' && first.promotion) {
       pickPromotion(choices);
     } else {
-      commit(first);
+      commit(first, settle);
     }
     return;
   }
@@ -1950,15 +1988,16 @@ const cancelDrag = connectBoardDrag(board, {
     renderSelection();
     return new Set(targetOptions().keys());
   },
-  drop(destination) {
+  drop(destination, settle) {
     setBoardFocus(destination, true);
-    selectSquare(destination);
+    selectSquare(destination, settle);
   },
   visual(source) {
     const renderer = scene;
     if (!renderer) return;
     return {
       move: (x, y, target) => renderer.drag(source, x, y, target),
+      settle: (x, y, target, progress) => renderer.settleDrag(x, y, target.dataset.square as Square, progress),
       remove: () => renderer.endDrag(),
     };
   },
@@ -1991,7 +2030,7 @@ function returnCamera() {
 const cancelCameraDrag = connectCameraDrag(stage, {
   enabled: () => scene !== null,
   begin() {
-    if (!scene || turnMotion || promotionDialog.open) return false;
+    if (!scene || turnMotion || pendingDrop || promotionDialog.open) return false;
     scene.cancelAnimation();
     cancelDrag();
     cameraMotion = 'held';
@@ -2115,6 +2154,7 @@ playCard.addEventListener('click', () => {
 });
 
 cancelSelection.addEventListener('click', () => {
+  if (boardBusy()) return;
   clearSelection();
   renderSelection();
   setBoardFocus(focusedSquare, true);
@@ -2131,7 +2171,7 @@ document.addEventListener('keydown', event => {
     returnCamera();
     return;
   }
-  if (turnMotion) return;
+  if (turnMotion || pendingDrop) return;
   clearSelection();
   renderSelection();
 });
