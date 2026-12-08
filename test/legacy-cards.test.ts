@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   applyAction, createGame, createPosition, isInCheck, Jumper, Knight, legacyCardIds,
-  legalActions, Pawn, pieceAt, topsyTurvyEffect,
+  legalActions, Pawn, pieceAt, promotionKinds, topsyTurvyEffect,
 } from '../src/engine.ts';
 import type { CardAction, GameState, Square } from '../src/engine.ts';
 
@@ -144,9 +144,9 @@ test('Topsy Turvy follows the pawn and replaces movement, captures, and opening 
   assert.throws(() => move(afterBlack, 'f3', 'f4'), /Illegal action/);
 });
 
-test('Topsy Turvy marks a single friendly pawn and gives check straight ahead', () => {
-  const opening = createGame({ white: ['topsyTurvy'] });
-  for (const choices of [[], ['a2', 'b2'], ['a7'], ['a1'], ['a3']]) {
+test('Topsy Turvy marks a single pawn of either color and gives check straight ahead', () => {
+  const opening = createGame({ white: ['topsyTurvy'], black: ['topsyTurvy'] });
+  for (const choices of [[], ['a2', 'b2'], ['a1'], ['a3']]) {
     assert.throws(() => play(opening, 'topsyTurvy', { choices }), /Illegal action/);
   }
   const changed = play(opening, 'topsyTurvy', { choices: ['b2'] });
@@ -154,6 +154,13 @@ test('Topsy Turvy marks a single friendly pawn and gives check straight ahead', 
   assert.equal(pieceAt(changed, 'a2'), pieceAt(opening, 'a2'));
   assert.deepEqual(changed.hands.white, []);
   assert.equal(changed.turn, 'black');
+
+  const enemyMarked = play(opening, 'topsyTurvy', { choices: ['b7'] });
+  assert.equal(pieceAt(enemyMarked, 'b7')?.effects[0].kind, topsyTurvyEffect);
+  assert.equal(pieceAt(enemyMarked, 'b7')?.color, 'black');
+  assert.throws(() => play(enemyMarked, 'topsyTurvy', { choices: ['b7'] }), /Illegal action/);
+  assert.throws(() => move(enemyMarked, 'b7', 'b6'), /Illegal action/);
+  assert.equal(pieceAt(move(enemyMarked, 'b7', 'c6'), 'c6'), pieceAt(enemyMarked, 'b7'));
 
   const state = createPosition({ a1: kings.a1, d5: kings.h8, d4: whitePawn }, {
     hands: { white: ['topsyTurvy'] },
@@ -173,10 +180,39 @@ test('a Topsy Turvy diagonal step leaves an en passant pawn in place', () => {
   assert.equal(pieceAt(stepped, 'd6')?.effects[0].kind, topsyTurvyEffect);
 });
 
-test('legacy card displacements preserve the pawn type at the far rank', () => {
-  const state = createPosition({ ...kings, b7: whitePawn, c2: blackPawn }, {
-    hands: { white: ['onslaught', 'telekinesis'] },
+test('Onslaught queues each pawn for its owner’s next turn in board order', () => {
+  const state = createPosition({ ...kings, b7: whitePawn, c7: whitePawn }, {
+    hands: { white: ['onslaught'] },
   });
-  assert.ok(pieceAt(play(state, 'onslaught', { choices: ['b7'] }), 'b8') instanceof Pawn);
-  assert.ok(pieceAt(play(state, 'telekinesis', { target: 'c2', choices: ['c1'] }), 'c1') instanceof Pawn);
+  const pushed = play(state, 'onslaught', { choices: ['c7', 'b7'] });
+  assert.ok(pieceAt(pushed, 'b8') instanceof Pawn);
+  assert.ok(pieceAt(pushed, 'c8') instanceof Pawn);
+  assert.equal(pushed.turn, 'black');
+  const ready = move(pushed, 'h8', 'h7');
+  assert.deepEqual(legalActions(ready), promotionKinds.map(promotion => ({ type: 'promote', square: 'b8', promotion })));
+  assert.throws(() => applyAction(ready, { type: 'promote', square: 'c8', promotion: 'king' }), /Illegal action/);
+  assert.throws(() => move(ready, 'a1', 'b1'), /Illegal action/);
+  const crowned = applyAction(ready, { type: 'promote', square: 'b8', promotion: 'king' });
+  assert.equal(pieceAt(crowned, 'b8')?.id, pieceAt(state, 'b7')?.id);
+  assert.equal(pieceAt(crowned, 'b8')?.isKing, true);
+  assert.deepEqual(legalActions(crowned), promotionKinds.map(promotion => ({ type: 'promote', square: 'c8', promotion })));
+  const finished = applyAction(crowned, { type: 'promote', square: 'c8', promotion: 'crownedJumper' });
+  assert.equal(pieceAt(finished, 'c8')?.kind, 'crownedJumper');
+  assert.equal(finished.turn, 'white');
+  assert.equal(finished.ply, ready.ply);
+  assert.equal(finished.sequence, ready.sequence + 2);
+  assert.equal(move(finished, 'c8', 'd7').turn, 'black');
+});
+
+test('Telekinesis gives the enemy pawn’s owner a promotion at the start of their turn', () => {
+  const state = createPosition({ ...kings, c2: blackPawn }, { hands: { white: ['telekinesis'] } });
+  const pushed = play(state, 'telekinesis', { target: 'c2', choices: ['c1'] });
+  assert.ok(pieceAt(pushed, 'c1') instanceof Pawn);
+  assert.equal(pushed.turn, 'black');
+  assert.deepEqual(legalActions(pushed), promotionKinds.map(promotion => ({ type: 'promote', square: 'c1', promotion })));
+  assert.throws(() => applyAction(pushed, { type: 'pass' }), /Illegal action/);
+  const promoted = applyAction(pushed, { type: 'promote', square: 'c1', promotion: 'bishop' });
+  assert.equal(pieceAt(promoted, 'c1')?.kind, 'bishop');
+  assert.equal(promoted.turn, 'black');
+  assert.equal(promoted.ply, pushed.ply);
 });

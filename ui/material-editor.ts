@@ -75,7 +75,7 @@ function showFallback() {
 let scene = createBoardScene(canvas, () => {
   scene = null;
   showFallback();
-}, 0.138);
+}, { initialZoom: 0.138 });
 
 function prefersReducedMotion() {
   return matchMedia('(prefers-reduced-motion: reduce)').matches;

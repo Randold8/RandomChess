@@ -1,0 +1,202 @@
+RANDOM CHESS — DESIGN & ARCHITECTURE REFERENCE
+==============================================
+
+1. PREMISE
+----------
+Random Chess is a 3D tactical chess-and-card game where cards bend, break, and
+reinvent the laws of chess—altering terrain, geometry, piece behavior, and board
+physics—while preserving chess's core tactical soul. The goal is to support
+intentional, Hearthstone-style deckbuilding where players construct decks around
+distinct strategic directions and collectible thematic packages.
+
+
+2. CORE RULES
+-------------
+- SOLE WIN CONDITION: A player survives while they have at least one piece with
+  king status that is not checkmated. Checkmate (and check) is evaluated at the
+  end of every turn:
+  * Immediate elimination: losing your last king ends the game immediately
+    (simultaneous elimination of both sides' last kings is a draw).
+  * End-of-turn exposure: if a player ends their turn in a state where the
+    opponent or an already-present Yellow King can immediately end the game by
+    capturing every one of that player's kings (not counting unplayed cards),
+    that player is checkmated and the non-NPC opponent wins.
+  * Inescapable check: if the next player to act has no legal piece move, jump,
+    start-of-turn promotion, or card play in their own hand that prevents
+    immediate total king loss (using only information known to that player—never
+    the opponent's hidden hand, while respecting active board effects such as an
+    aimed Ultimatum), that player is checkmated.
+  * Yellow attribution: Yellow is awarded checkmate only when Yellow's own move
+    or capture directly eliminates a side's last king or newly leaves a player
+    with no surviving moves or card escapes. NO card may introduce an alternate
+    win or loss condition.
+- KING SAFETY: Standard moves and jumps must leave at least one friendly king
+  safe after turn resolution—including against active board effects due on the
+  following turn (e.g., it is illegal to move or leave your only safe king in
+  the path of a reachable Ultimatum strike). Castling also requires safety
+  before, during, and after. Card plays MAY leave kings exposed or sacrifice
+  kings outright (triggering end-of-turn checkmate if every king is now
+  immediately capturable). Any piece granted king status wears a crown, counts
+  toward survival/check, and keeps its own movement unless transformed into a
+  King.
+- TURN FLOW: Start-of-turn queued promotions resolve first (same ply). Then the
+  active player makes one piece move/jump OR plays one card (or passes if no
+  move or card is legal). Scheduled effects due at that ply resolve at turn end.
+- PAWNS & PROMOTION: Pawns may double-step on their first chosen move from any
+  square (effects that push/relocate a pawn do not spend its first move). Pawns
+  promote on rank 8 (White) / rank 1 (Black) or beyond to: Queen, Rook, Bishop,
+  Knight, King, or Crowned Jumper. Forced moves onto promotion tiles queue a
+  promotion for the owner's next turn start.
+- JUMPERS: Checkers-style pieces. Uncrowned jumpers step 1 diagonally forward or
+  chain-jump adjacent enemies, auto-crowning on promotion tiles. Crowned jumpers
+  slide any diagonal distance and make flying diagonal multi-jumps (capturing
+  kings mid-chain like any other piece).
+- TERRAIN (ELEVATION):
+  * Normal: Standard chess rules. Required for castling.
+  * Raised: Blocks sliding rays from normal/lowered height. Entering from lower
+    ground requires an adjacent move and stops travel. Pieces on raised tiles
+    slide freely over same-height tiles and down onto lower ones. Knights leap
+    over raised tiles.
+  * Lowered: Leaves rays open overhead, but occupants can only leave via an
+    adjacent move (knights in pits step 1 orthogonally). Pieces with separate
+    capture patterns (pawns, jumpers) cannot capture or check from pits; jump
+    chains end upon landing in a pit.
+- DYNAMIC GRID & ROTATION: Tiles exist on an unbounded integer coordinate grid
+  (`a1` = `0,0`). Gaps stop sliding rays; knights leap voids. Board rotations
+  carry tiles, terrain, and pieces while movement directions and promotion lines
+  stay fixed to each player's screen view (clearing en passant; castling pauses
+  until orientation returns to 0°).
+- GRAVEYARDS & ZOMBIES: Destroyed non-yellow pieces enter their owner's
+  graveyard under their current type. Zombie pieces (`isZombie`) function
+  normally, keep zombie status through promotion, and self-destruct immediately
+  after completing a capture.
+- MATCH MODES: Testing deals 1 copy of every card. Random mode starts with empty
+  hands and draws every N turns (mean of player votes, coin-flipping half-steps)
+  from one shared singleton deck; when empty, players swap their previously
+  drawn pools once before opening a fresh shared deck.
+
+
+3. CARD DESIGN PRINCIPLES
+-------------------------
+1. INVARIANT ENDGAME, BOUNDLESS MEANS: King elimination is sacred; everything
+   else in chess (topology, physics, hidden info, autonomous actors, turn flow,
+   economy) is fair game to reinvent and leave the board unrecognizable.
+2. TONE BALANCE: Balance strategic depth with wild spectacle. All-serious cards
+   make play stifling; all-frivolous cards rob the game of agency.
+3. DECKBUILDING ARCHETYPES: Design cards to interlock toward clear macro goals
+   (e.g., Pawn Swarm/Attrition, Rook Bastion/Control, Queen Tyrant Midrange,
+   Sneaky Flanker/Combo, Chaos Cavalry/Disruption) rather than isolated gimmicks.
+4. PIECE IDENTITY: Cards must amplify what a piece IS, never flatten or erase it
+   (avoid arbitrary type-swaps like turning pawns into queens or bishops into
+   rooks). Anchor designs to each piece's personality keywords:
+   - Pawn:   expendable, many, push, surround, little guy
+   - Rook:   strong, straightforward, instrument of war, immovable, defensive,
+             last to strike
+   - Bishop: clever, strategic, holy, sneaky, flanker
+   - Knight: chaotic, unpredictable, fearsome, funny, odd one out
+   - Queen:  mighty, omnipotent, threat, high-value
+   - King:   fragile, important, delegate, hiding
+5. BOARD-TETHERING (NO SOLITAIRE): Every card must stay rooted in the chessboard.
+   Even combo enablers and card-economy effects must require board presence,
+   positioning, or sacrifice so opponents can interact on the board.
+6. NO OBSOLESCENCE: Never print a strictly better version of another card.
+   Overlapping effects must diverge in cost, condition, timing, or geometry so
+   each has clear situations and decks where it is preferred.
+7. SIMPLE OUTSIDE, COMPLEX INSIDE: Card text must be short, immediate, and easy
+   to parse in one read (unless deliberately mysterious like Dark Bargain), even
+   when its lasting board consequences create deep emergent play.
+8. COLLECTIBLE REFERENCES & PACKAGES: Names should be evocative, hand-crafted,
+   and exciting to put in a deck—grouped into recognizable cultural packages
+   (e.g., r/AnarchyChess, Alice in Wonderland / Looking-Glass, specific movie
+   musicals like Les Misérables, Chicago, Little Shop of Horrors, Rocky Horror,
+   The Blues Brothers, Sweet Charity, Sound of Music, and parlor games). Avoid
+   dry, functional placeholder names.
+
+
+4. CURRENT CARD CATALOG (34 CARDS)
+----------------------------------
+Royal & King-Making:
+- Matriarchy: Turn one of your queens into a king.
+- Prince and Pauper: Swap statuses—turn a friendly pawn into a king and a
+  friendly king into a pawn.
+- Secret Handshake: Next time you castle, the castling rook gains king status.
+- Guts and Glory: Grant king status to a friendly rook that has made a capture.
+- Vow of Absolution: Grant king status to a friendly bishop; it can no longer
+  capture or give check.
+- King Me!: Crown a friendly non-king jumper and grant it king status.
+
+Queen's Court & High-Stakes Threats:
+- Ultimatum: Aim a ray from your queen; at the end of your next turn, if unmoved,
+  she captures the first reachable enemy on that line.
+- Off With Their Heads!: Destroy a non-king enemy threatening one of your queens.
+- Paint the Roses: Mark 1–2 tiles adjacent to your queen; enemies cannot land on
+  them until she moves.
+- Timeway Aid: Summon a future queen on rank 1/2 (or 8/7); in 5 turns she returns
+  to the past—if missing/transformed/sole-king, a 3x3 Time Paradox blasts your
+  densest cluster.
+
+Pawn Swarm & Graveyard:
+- Onslaught: Advance 1 friendly pawn or 2 adjacent friendly pawns 1 empty square.
+- Move the Goalpost: Pull your promotion line 1 rank closer permanently.
+- Holy Hell: Permanent player effect—each en passant capture you make shatters a
+  random enemy king.
+- Actual Zombies: Raise 1–3 graveyard pawns onto your pawn rank as zombies.
+- Piggyback: Merge an adjacent friendly pawn into another to promote it to knight.
+- Suddenly Bishop: Choose one of your pawns currently threatened by an enemy
+  piece and summon a friendly bishop onto an empty tile beside it.
+
+Intrigue, Musicals, Looking-Glass & Minigames:
+- Il Vaticano: Swap two friendly bishops on a rank or file with two adjacent
+  non-king enemy pieces between them, destroying both enemies.
+- Through the Looking-Glass: Permanent one-sided player effect—connects the left
+  and right edges of the board for your pieces (enemies cannot wrap across the
+  edges unless they also play a copy).
+- Charlie horse! Charlie horse!: Select a knight of either color; whenever your
+  turn starts, it automatically makes a random legal move.
+- Precious Silver: Sacrifice a bishop to convert an orthogonally adjacent enemy.
+- Stars: Bind a rook to one enemy; it may only capture that target and takes a
+  1-tile orthogonal bonus step after quiet moves until the target is gone.
+- Mind Control: Spend your turn making a legal move with an enemy piece.
+- Three-Ring Circus (`boardRotation`): Rotate the board 90° clockwise at the end
+  of 4 consecutive turns.
+- Dark Bargain: Summon a rook or bishop on your back rank; spawns an uncapturable
+  autonomous Yellow King that moves every other turn of yours to constrict/mate.
+- Chessdle: Stake an enemy piece on a timed 6-guess, 5-symbol chess Wordle duel;
+  if the opponent fails or forfeits, the piece is destroyed.
+
+Board, Terrain & Legacy (early prototypes / utilitarian names):
+- Raise Tile / Lower Tile: Shift a tile's elevation by one step.
+- Expansion: Add a normal tile orthogonally adjacent to the board.
+- Jail: Teleport any piece to an isolated off-board tile (`j5` / `-b4`).
+- Telekinesis (Legacy): Nudge an enemy pawn 1 empty square orthogonally.
+- Topsy Turvy (Legacy): Flip an unmarked pawn to move diagonally and capture
+  straight ahead.
+- Polymorph / Bizarre Mutation / Draught (Legacy transforms—predate strict piece
+  identity rules): Turn rook/bishop->knight, pawn->jumper, or R/B/N->jumper.
+
+
+5. TECHNICAL ARCHITECTURE
+-------------------------
+- ENGINE (`src/rules/`): Dependency-free TypeScript running natively on Node 24+.
+  `GameState` and `Board` are deeply frozen and immutable; `applyAction` returns
+  a new state. Every piece keeps a persistent `id` across moves, rotations, and
+  promotions, with board-tracked `moved`, `takenTurn`, and `captured` sets.
+- EXTENSIBILITY (`rules.ts`, `cards.ts`):
+  * `CardDefinition.plans(state)` deterministically yields `CardPlan`s (`target`,
+    `choices`, `summon`, `changes`, `terrain`, `addTiles`, `landingRestriction`,
+    `controlledMove`, `grantPlayerEffect`, `schedule`, etc.). Must be pure
+    because `legalActions` evaluates plans during move generation.
+  * `PieceEffectRule`: Hooks `moves` and `attacks` (or `preventsCapture`) on
+    individual pieces via `piece.effects`.
+  * `PlayerEffectRule`: Persistent per-player hooks (`afterEnPassant`,
+    `afterCastle`). Randomness uses the injected `random()` source for replay.
+  * `ScheduledEffectRule`: Queued for a future `afterPly`; returns board changes,
+    forced moves, `blast` bursts, piece returns, or quarter-turn rotations.
+- MULTIPLAYER (`src/multiplayer/`, `server.mjs`): In-memory rooms over WebSockets
+  (`/play-socket`). Lobby uses JSON; match actions use a compact versioned binary
+  protocol (`packets.ts`) recording action opcodes, off-grid coordinates, RNG
+  float64 rolls, and private card draws (`cardsByWireId` append-only registry).
+- PRESENTATION (`ui/`): Hybrid 3D WebGL scene (`board-scene.ts`, procedural
+  models, shatter/knockback physics, custom shaders) layered over an accessible
+  2D DOM grid fallback, with procedural 2D canvas ink-wash card plates
+  (`illustrations.ts`) and live 7x7 movement/status inspector (`piece-profile.ts`).

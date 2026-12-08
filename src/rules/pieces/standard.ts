@@ -1,16 +1,17 @@
 import { adjacent, castleLayout, diagonals, orthogonals } from '../board.ts';
-import type { Direction } from '../board.ts';
-import type { PieceContext, PiecePlan, Square } from '../types.ts';
+import type { Board, Direction } from '../board.ts';
+import type { Color, PieceColor, PieceContext, PiecePlan, Square } from '../types.ts';
 import { Piece } from './piece.ts';
+import type { PieceState } from './piece.ts';
 
-abstract class GeometricPiece extends Piece {
+abstract class GeometricPiece<C extends PieceColor = Color> extends Piece<C> {
   protected abstract readonly directions: readonly Direction[];
   protected readonly slides: boolean = false;
 
   *moves(context: PieceContext, from: Square): IterableIterator<PiecePlan> {
     for (const to of this.destinations(context, from)) {
       const target = context.board.at(to);
-      if (target?.color !== this.color) yield this.move(from, to);
+      if (!target || (target.color !== this.color && target.color !== 'yellow')) yield this.move(from, to);
     }
   }
 
@@ -21,11 +22,21 @@ abstract class GeometricPiece extends Piece {
     return false;
   }
 
+  protected directionsFrom(_board: Board, _from: Square): readonly Direction[] {
+    return this.directions;
+  }
+
   private *destinations({ board }: PieceContext, from: Square): IterableIterator<Square> {
-    for (const [fileStep, rankStep] of this.directions) {
+    const seen = board.wraps ? new Set<Square>([from]) : null;
+    for (const [fileStep, rankStep] of this.directionsFrom(board, from)) {
+      const rayVisited = board.wraps && rankStep === 0 ? new Set<Square>([from]) : null;
       let to = board.offset(from, fileStep, rankStep);
-      while (to) {
-        if (board.canLand(from, to)) yield to;
+      while (to && !rayVisited?.has(to)) {
+        rayVisited?.add(to);
+        if (board.canLand(from, to) && (!seen || !seen.has(to))) {
+          seen?.add(to);
+          yield to;
+        }
         if (!this.slides || board.at(to) || board.blocksTravel(from, to) || board.terrainAt(from) === 'lowered') break;
         to = board.offset(to, fileStep, rankStep);
       }
@@ -38,6 +49,10 @@ const knightDirections = [[1, 2], [2, 1], [-1, 2], [-2, 1], [1, -2], [2, -1], [-
 export class Knight extends GeometricPiece {
   readonly kind = 'knight';
   protected readonly directions = knightDirections;
+
+  protected override directionsFrom(board: Board, from: Square): readonly Direction[] {
+    return board.terrainAt(from) === 'lowered' ? orthogonals : this.directions;
+  }
 }
 
 export class Bishop extends GeometricPiece {
@@ -60,6 +75,7 @@ export class Queen extends GeometricPiece {
 
 export class King extends GeometricPiece {
   readonly kind = 'king';
+  override readonly isKing = true;
   protected readonly directions = adjacent;
 
   override *moves(context: PieceContext, from: Square): IterableIterator<PiecePlan> {
@@ -81,7 +97,23 @@ export class King extends GeometricPiece {
       const plan = this.move(from, destination);
       const changes = { ...plan.changes, [rook]: null, [through]: partner };
       const castled = context.board.withChanges(changes);
-      if (context.hasSafeKing(castled, this.color)) yield { ...plan, changes };
+      if (context.hasSafeKing(castled, this.color)) yield { ...plan, changes, castleRookTo: through };
     }
+  }
+}
+
+export class YellowKing extends GeometricPiece<'yellow'> {
+  readonly kind = 'king';
+  override readonly isKing = true;
+  protected readonly directions = adjacent;
+  readonly caster: Color;
+
+  constructor(id: string, caster: Color, state: PieceState<'yellow'> = { id, color: 'yellow' }) {
+    super(state);
+    this.caster = caster;
+  }
+
+  protected override copy(state: PieceState<PieceColor>): YellowKing {
+    return new YellowKing(this.id, this.caster, { ...state, color: 'yellow' });
   }
 }

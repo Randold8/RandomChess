@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   applyAction, boardRotationCard, createPosition, expansionCard, legalActions, pieceAt,
-  raiseTileCard, rotateSquare, squareAt, squareCoordinates,
+  moveTheGoalpostCard, raiseTileCard, rotateSquare, squareAt, squareCoordinates,
 } from '../src/engine.ts';
 import { terrainMeshes } from '../ui/board-meshes.ts';
-import { fitTileSize } from '../ui/board-scene.ts';
+import { fitTileSize, matchViewportTileSize } from '../ui/board-scene.ts';
 
 const kings = { a1: { color: 'white', kind: 'king' }, g8: { color: 'black', kind: 'king' } } as const;
 const rook = { color: 'white', kind: 'rook' } as const;
@@ -47,17 +47,48 @@ test('a sliding piece cannot cross a gap between playable tiles', () => {
   assert.doesNotThrow(() => applyAction(replied, { type: 'move', from: 'h4', to: farther }));
 });
 
-test('pawns promote at the new forward edge and terrain cards can target extension tiles', () => {
+test('promotion stays on the back rank and includes tiles beside and beyond it', () => {
   const edge = squareAt(4, 8);
+  const side = squareAt(8, 7);
+  const gap = squareAt(8, 6);
   const state = createPosition({ ...kings, e7: { color: 'white', kind: 'pawn' } }, {
-    extraTiles: [edge], hands: { black: [raiseTileCard] },
+    extraTiles: [edge, side, gap],
   });
-  const advanced = applyAction(state, { type: 'move', from: 'e7', to: 'e8' });
-  assert.equal(pieceAt(advanced, 'e8')?.kind, 'pawn');
-  const raised = applyAction(advanced, { type: 'playCard', card: raiseTileCard, target: edge });
+  assert.deepEqual(state.board.tileAt(edge)?.promotes, { white: true, black: false });
+  assert.equal(state.board.isPromotionTile(side, 'white'), true);
+  assert.equal(state.board.isPromotionTile(gap, 'white'), false);
+  assert.throws(() => applyAction(state, { type: 'move', from: 'e7', to: 'e8' }), /Illegal action/);
+  assert.equal(pieceAt(applyAction(state, { type: 'move', from: 'e7', to: 'e8', promotion: 'king' }), 'e8')?.isKing, true);
+
+  const onBackRank = createPosition({ ...kings, e8: { color: 'white', kind: 'pawn' } }, {
+    extraTiles: [edge], hands: { black: [raiseTileCard] }, turn: 'black',
+  });
+  const raised = applyAction(onBackRank, { type: 'playCard', card: raiseTileCard, target: edge });
   const promoted = applyAction(raised, { type: 'move', from: 'e8', to: edge, promotion: 'rook' });
   assert.equal(pieceAt(promoted, edge)?.kind, 'rook');
   assert.equal(promoted.board.terrainAt(edge), 'raised');
+});
+
+test('Move the Goalpost extends each player’s promotion zone and stays fixed during rotation', () => {
+  const side = squareAt(8, 6);
+  const state = createPosition(kings, {
+    hands: { white: [moveTheGoalpostCard, expansionCard], black: [moveTheGoalpostCard, boardRotationCard] },
+  });
+  const white = applyAction(state, { type: 'playCard', card: moveTheGoalpostCard });
+  const black = applyAction(white, { type: 'playCard', card: moveTheGoalpostCard });
+  assert.equal(state.board.isPromotionTile('e7', 'white'), false);
+  assert.equal(white.board.isPromotionTile('e7', 'white'), true);
+  assert.equal(white.board.isPromotionTile('e2', 'black'), false);
+  assert.equal(black.board.isPromotionTile('e2', 'black'), true);
+  assert.equal(black.board.isPromotionTile('e6', 'white'), false);
+  assert.equal(black.board.isPromotionTile('e3', 'black'), false);
+  const expanded = applyAction(black, { type: 'playCard', card: expansionCard, target: side });
+  assert.equal(expanded.board.isPromotionTile(side, 'white'), true);
+  const rotated = applyAction(expanded, { type: 'playCard', card: boardRotationCard });
+  assert.deepEqual(rotated.board.tileAt(rotateSquare(side, 1))?.promotes, { white: false, black: true });
+  assert.equal(rotated.board.isPromotionTile('e7', 'white'), true);
+  assert.equal(rotated.board.isPromotionTile('e2', 'black'), true);
+  assert.equal(rotated.board.isPromotionTile('e6', 'white'), false);
 });
 
 test('Three-Ring Circus rotates added tiles, terrain and pieces around the starting center', () => {
@@ -75,6 +106,17 @@ test('Three-Ring Circus rotates added tiles, terrain and pieces around the start
   const extended = applyAction(turned, { type: 'playCard', card: expansionCard, target: extension });
   assert.equal(extended.board.hasTile(rotateSquare(extension, 1)), true);
   assert.equal(pieceAt(extended, rotateSquare(tile, 2)), pieceAt(state, tile));
+});
+
+test('match camera fills wide and narrow stages while keeping square tiles in frame', () => {
+  const wide = matchViewportTileSize(832, 500);
+  assert.ok(wide * 8 > 450);
+  assert.ok(wide * (4 * 0.84 + 1.55 * Math.sqrt(1 - 0.84 ** 2)) < 0.53 * 500);
+  assert.equal(wide, matchViewportTileSize(1024, 500));
+  const narrow = matchViewportTileSize(320, 500);
+  assert.ok(narrow * 8 > 270);
+  assert.ok(narrow * 8.46 < 320);
+  assert.equal(matchViewportTileSize(832, 0), 0);
 });
 
 test('camera fits a long extension at multiple angles while keeping the regular board scale', () => {

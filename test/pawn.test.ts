@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  applyAction, createPosition, jailCard, jailSquares, legalActions, pieceAt, squareAt, standardRules,
+  applyAction, boardRotationCard, createPosition, jailCard, jailSquares, legalActions, moveTheGoalpostCard, pieceAt, raiseTileCard, squareAt, standardRules,
 } from '../src/engine.ts';
 import type { GameState, Square } from '../src/engine.ts';
 
@@ -77,4 +77,26 @@ test('a first double-step to the forward edge requires promotion', () => {
   assert.equal(pieceAt(promoted, 'c8')?.kind, 'rook');
   assert.equal(promoted.board.hasTakenTurn(pieceAt(state, 'c6')!.id), true);
   assert.equal(promoted.enPassant, null);
+});
+
+test('a pawn already on a rank added by Move the Goalpost promotes on its next turn', () => {
+  const state = createPosition({ ...kings, e7: whitePawn }, { hands: { white: [moveTheGoalpostCard] } });
+  const extended = applyAction(state, { type: 'playCard', card: moveTheGoalpostCard });
+  const ready = move(extended, 'h8', 'h7');
+  const promoted = applyAction(ready, { type: 'promote', square: 'e7', promotion: 'crownedJumper' });
+  assert.equal(pieceAt(promoted, 'e7')?.kind, 'crownedJumper');
+});
+
+test('a promotion earned by a push follows the pawn through rotation until it is chosen', () => {
+  const state = createPosition({ ...kings, b3: whitePawn }, {
+    turn: 'black', hands: { white: ['onslaught'], black: [boardRotationCard, raiseTileCard] },
+  });
+  const rotated = applyAction(state, { type: 'playCard', card: boardRotationCard });
+  const pushed = applyAction(rotated, { type: 'playCard', card: 'onslaught', choices: ['c7'] });
+  const ready = applyAction(pushed, { type: 'playCard', card: raiseTileCard, target: 'd4' });
+  assert.equal(ready.board.isPromotionTile('f1', 'white'), false);
+  const promoted = applyAction(ready, { type: 'promote', square: 'f1', promotion: 'knight' });
+  assert.equal(pieceAt(promoted, 'f1')?.id, pieceAt(state, 'b3')?.id);
+  assert.equal(promoted.scheduledEffects.length, 1);
+  assert.equal(promoted.board.orientation, 3);
 });

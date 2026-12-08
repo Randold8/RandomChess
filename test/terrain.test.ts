@@ -13,6 +13,7 @@ const kings = { a1: whiteKing, h8: blackKing };
 const whiteRook = { color: 'white', kind: 'rook' } as const;
 const whitePawn = { color: 'white', kind: 'pawn' } as const;
 const blackPawn = { color: 'black', kind: 'pawn' } as const;
+const whiteKnight = { color: 'white', kind: 'knight' } as const;
 
 function move(state: GameState, from: Square, to: Square) {
   return applyAction(state, { type: 'move', from, to });
@@ -80,18 +81,52 @@ test('a pawn in a lowered tile cannot capture en passant', () => {
   assert.throws(() => move(offered, 'e5', 'd6'), /Illegal action/);
 });
 
-test('knights may leap over raised tiles but cannot land on one or make an adjacent escape from a pit', () => {
-  const knight: PieceSetup = { color: 'white', kind: 'knight' };
-  const above = createPosition({ ...kings, c3: knight }, { terrain: { c4: 'raised', d5: 'raised' } });
+test('a knight can leap over a raised tile and can land in a pit', () => {
+  const above = createPosition({ ...kings, c3: whiteKnight }, { terrain: { c4: 'raised', d5: 'raised', b5: 'lowered' } });
   assert.doesNotThrow(() => move(above, 'c3', 'b5'));
   assert.throws(() => move(above, 'c3', 'd5'), /Illegal action/);
-  const below = createPosition({ ...kings, c3: knight }, { terrain: { c3: 'lowered' } });
-  assert.equal(legalActions(below).some(action => action.type !== 'playCard' && action.from === 'c3'), false);
 
-  const checked = createPosition({ ...kings, b5: blackKing, h8: undefined, c3: knight }, {
+  const checked = createPosition({ ...kings, b5: blackKing, h8: undefined, c3: whiteKnight }, {
     terrain: { b5: 'raised' },
   });
   assert.equal(isInCheck(checked, 'black'), false);
+});
+
+test('a lowered knight can step or capture on any orthogonally adjacent tile', () => {
+  const below = createPosition({ ...kings, c3: whiteKnight, c4: blackPawn }, {
+    terrain: { c3: 'lowered', c4: 'raised', b3: 'lowered' },
+  });
+  const steps = legalActions(below).flatMap(action => action.type === 'move' && action.from === 'c3' ? [action.to] : []);
+  assert.deepEqual(steps.sort(), ['b3', 'c2', 'c4', 'd3']);
+  for (const to of steps) {
+    const stepped = move(below, 'c3', to);
+    assert.equal(pieceAt(stepped, 'c3'), null);
+    assert.equal(pieceAt(stepped, to), pieceAt(below, 'c3'));
+    assert.equal(stepped.turn, 'black');
+  }
+  assert.throws(() => move(below, 'c3', 'd4'), /Illegal action/);
+  assert.throws(() => move(below, 'c3', 'd5'), /Illegal action/);
+
+  const blocked = createPosition({ ...kings, c3: whiteKnight, d3: whitePawn }, { terrain: { c3: 'lowered' } });
+  assert.throws(() => move(blocked, 'c3', 'd3'), /Illegal action/);
+  const escaped = move(move(below, 'c3', 'd3'), 'h8', 'h7');
+  assert.doesNotThrow(() => move(escaped, 'd3', 'f4'));
+  assert.throws(() => move(escaped, 'd3', 'd4'), /Illegal action/);
+});
+
+test('a lowered knight gives check only along its orthogonal steps', () => {
+  for (const [square, checked] of [['c4', true], ['d4', false], ['d5', false]] as const) {
+    const state = createPosition({ a1: whiteKing, [square]: blackKing, c3: whiteKnight }, { terrain: { c3: 'lowered' } });
+    assert.equal(isInCheck(state, 'black'), checked);
+  }
+});
+
+test('a knight escaping a pit must keep its king safe', () => {
+  const state = createPosition({
+    e1: whiteKing, e3: whiteKnight, a8: blackKing, e8: { color: 'black', kind: 'rook' },
+  }, { terrain: { e3: 'lowered' } });
+  assert.throws(() => move(state, 'e3', 'f3'), /Illegal action/);
+  assert.doesNotThrow(() => move(state, 'e3', 'e2'));
 });
 
 test('a jumper stops its chain in a lowered tile and cannot jump from it', () => {
@@ -106,6 +141,23 @@ test('a jumper stops its chain in a lowered tile and cannot jump from it', () =>
 
   const blocked = createPosition({ ...kings, c3: jumper, d4: blackPawn }, { terrain: { d4: 'raised' } });
   assert.equal(legalActions(blocked).some(action => action.type === 'jump'), false);
+});
+
+test('raised terrain blocks a crowned jumper’s ray and a lowered landing ends its chain', () => {
+  const pieces = {
+    a1: whiteKing, h7: blackKing, b2: { color: 'white', kind: 'crownedJumper' } as const, d4: blackPawn, g7: blackPawn,
+  };
+  const blocked = createPosition(pieces, { terrain: { c3: 'raised' } });
+  assert.doesNotThrow(() => move(blocked, 'b2', 'c3'));
+  assert.equal(legalActions(blocked).some(action => action.type === 'jump'), false);
+
+  const state = createPosition(pieces, { terrain: { e5: 'lowered' } });
+  const jump = (path: Square[]) => applyAction(state, { type: 'jump', from: 'b2', path });
+  const landed = jump(['e5']);
+  assert.equal(pieceAt(landed, 'e5')?.kind, 'crownedJumper');
+  assert.equal(pieceAt(landed, 'g7'), pieceAt(state, 'g7'));
+  assert.throws(() => jump(['e5', 'h8']), /Illegal action/);
+  assert.equal(pieceAt(jump(['f6', 'h8']), 'h8')?.kind, 'crownedJumper');
 });
 
 test('castling requires level squares even when an adjacent climb is otherwise legal', () => {

@@ -1,15 +1,22 @@
-import { areAdjacent, opponent } from './board.ts';
+import { opponent } from './board.ts';
 import type { Board } from './board.ts';
 import type { GameState } from './match.ts';
 import type { Piece } from './pieces/piece.ts';
 import type {
-  BoardChanges, CardAction, CastlingRights, Color, PieceContext, PieceEffect, PiecePlan, ScheduledEffect, Square, TerrainChanges,
+  BoardChanges, CardAction, CastlingRights, Color, LandingRestriction, PieceColor, PieceContext, PieceEffect, PiecePlan, ScheduledEffect, Square, TerrainChanges,
 } from './types.ts';
 
-export type CardPlan = Readonly<Pick<CardAction, 'target' | 'choices'> & {
+export type CardPlan = Readonly<Pick<CardAction, 'target' | 'choices' | 'summon'> & {
   changes: BoardChanges;
   terrain?: TerrainChanges;
+  landingRestriction?: LandingRestriction;
   addTiles?: readonly Square[];
+  extendPromotionLine?: true;
+  chessdleTarget?: string;
+  darkBargainKing?: string;
+  spendGraveyardPawns?: number;
+  controlledMove?: PiecePlan;
+  captureParticipants?: readonly Square[];
   grantPlayerEffect?: string;
   schedule?: readonly ScheduledEffect[];
 }>;
@@ -20,6 +27,7 @@ export interface CardDefinition {
 }
 
 export interface PieceEffectRule {
+  readonly preventsCapture?: true;
   moves?(
     effect: PieceEffect, context: PieceContext, piece: Piece, from: Square, moves: Iterable<PiecePlan>,
   ): Iterable<PiecePlan>;
@@ -29,11 +37,18 @@ export interface PieceEffectRule {
 }
 
 export interface PlayerEffectRule {
-  afterEnPassant(board: Board, owner: Color, random: () => number): BoardChanges;
+  readonly wrapsBoard?: true;
+  afterEnPassant?(board: Board, owner: Color, random: () => number): BoardChanges;
+  afterCastle?(board: Board, rookSquare: Square): BoardChanges;
 }
 
-type ScheduledEffectResult = BoardChanges | Readonly<{ clockwiseQuarterTurns: number }>;
-export type ScheduledEffectRule = (effect: ScheduledEffect, board: Board) => ScheduledEffectResult;
+type ScheduledEffectResult = BoardChanges | Readonly<{ clockwiseQuarterTurns: number }>
+  | Readonly<{ move: { from: Square; to: Square }; changes: BoardChanges }>
+  | Readonly<{ blast: Square; changes: BoardChanges }>
+  | Readonly<{ returnPiece: true; changes: BoardChanges }>;
+export type ScheduledEffectRule = (
+  effect: ScheduledEffect, board: Board, movesFrom: (square: Square) => Iterable<PiecePlan>,
+) => ScheduledEffectResult;
 
 type RulesDefinitions = {
   cards?: Readonly<Record<string, CardDefinition>>;
@@ -82,28 +97,45 @@ export class Rules {
     return rule;
   }
 
-  context(board: Board, castling: CastlingRights, enPassant: Square | null): PieceContext {
+  boardFor(board: Board, color: PieceColor, playerEffects?: Readonly<Record<Color, readonly string[]>>): Board {
+    const wraps = color !== 'yellow' && Boolean(playerEffects?.[color].some(name => this.#playerEffects.get(name)?.wrapsBoard));
+    return board.withWrap(wraps);
+  }
+
+  context(
+    board: Board,
+    castling: CastlingRights,
+    enPassant: Square | null,
+    playerEffects?: Readonly<Record<Color, readonly string[]>>,
+  ): PieceContext {
     return {
       board,
       castling,
       enPassant,
-      isInCheck: (position, color) => this.inCheck(this.context(position, castling, enPassant), color),
-      hasSafeKing: (position, color) => this.hasSafeKing(this.context(position, castling, enPassant), color),
-      isSquareAttacked: (position, square, by) => this.isSquareAttacked(this.context(position, castling, enPassant), square, by),
+      ...(playerEffects && { playerEffects }),
+      isInCheck: (position, color) => this.inCheck(this.context(position, castling, enPassant, playerEffects), color),
+      hasSafeKing: (position, color) => this.hasSafeKing(this.context(position, castling, enPassant, playerEffects), color),
+      isSquareAttacked: (position, square, by) => this.isSquareAttacked(this.context(position, castling, enPassant, playerEffects), square, by),
     };
   }
 
   moves(context: PieceContext, piece: Piece, from: Square): Iterable<PiecePlan> {
-    let moves = piece.moves(context, from);
+    const board = this.boardFor(context.board, piece.color, context.playerEffects);
+    const pieceContext = board === context.board ? context : { ...context, board };
+    let moves = piece.moves(pieceContext, from);
+    let preventsCapture = false;
     for (const effect of piece.effects) {
       const rule = this.pieceEffect(effect);
-      if (rule.moves) moves = rule.moves(effect, context, piece, from, moves);
+      if (rule.moves) moves = rule.moves(effect, pieceContext, piece, from, moves);
+      if (rule.preventsCapture) preventsCapture = true;
     }
-    return context.board.hasTerrain || context.board.tiles.length !== 64 ? this.terrainMoves(context.board, piece, from, moves) : moves;
+    return preventsCapture || board.hasTerrain || board.tiles.length !== 64 || board.landingRestrictions.length
+      || board.kingSquares('yellow').length
+      ? this.allowedMoves(board, piece, from, moves, preventsCapture) : moves;
   }
 
-  private *terrainMoves(board: Board, piece: Piece, from: Square, moves: Iterable<PiecePlan>) {
-    const cannotCapture = board.terrainAt(from) === 'lowered' && piece.capturesDifferently;
+  private *allowedMoves(board: Board, piece: Piece, from: Square, moves: Iterable<PiecePlan>, preventsCapture: boolean) {
+    const cannotCapture = preventsCapture || (board.terrainAt(from) === 'lowered' && piece.capturesDifferently);
     for (const plan of moves) {
       const { action } = plan;
       if (action.type === 'jump') {
@@ -117,10 +149,8 @@ export class Rules {
       } else if (!board.canLand(from, action.to)) {
         continue;
       }
-      if (cannotCapture && Object.entries(plan.changes).some(([square, replacement]) => {
-        const occupant = board.at(square as Square);
-        return occupant && occupant.color !== piece.color && replacement?.id !== occupant.id;
-      })) continue;
+      if (!board.allowsLandings(plan.changes)) continue;
+      if (cannotCapture && board.capturesOpponent(plan.changes, piece.color)) continue;
       yield plan;
     }
   }
@@ -130,30 +160,45 @@ export class Rules {
   }
 
   checkedKingSquares(context: PieceContext, color: Color): Square[] {
-    return context.board.kingSquares(color).filter(king => this.isSquareAttacked(context, king, opponent(color)));
+    return context.board.kingSquares(color).filter(king => this.kingThreatened(context, king, color));
   }
 
   hasSafeKing(context: PieceContext, color: Color): boolean {
-    return context.board.kingSquares(color).some(king => !this.isSquareAttacked(context, king, opponent(color)));
+    return context.board.kingSquares(color).some(king => !this.kingThreatened(context, king, color));
   }
 
-  isSquareAttacked(context: PieceContext, target: Square, by: Color): boolean {
+  private kingThreatened(context: PieceContext, king: Square, color: Color): boolean {
+    return this.isSquareAttacked(context, king, opponent(color))
+      || context.board.kingSquares('yellow').some(from => {
+        const attacker = context.board.at(from);
+        return attacker !== null && this.attacks(context, attacker, from, king);
+      });
+  }
+
+  isSquareAttacked(context: PieceContext, target: Square, by: PieceColor): boolean {
     for (const [from, piece] of context.board.entries()) {
       if (piece.color === by && this.attacks(context, piece, from, target)) return true;
     }
     return false;
   }
 
-  private attacks(context: PieceContext, piece: Piece, from: Square, target: Square): boolean {
-    if (context.board.terrainAt(from) === 'lowered' && (piece.capturesDifferently || !areAdjacent(from, target))) return false;
-    if (piece.effects.length === 0) return piece.attacks(context, from, target);
-    let attacks = () => piece.attacks(context, from, target);
+  attacks(context: PieceContext, piece: Piece, from: Square, target: Square): boolean {
+    const board = this.boardFor(context.board, piece.color, context.playerEffects);
+    if (board.at(target)?.color === 'yellow') return false;
+    if (piece.capturesByLanding && !board.canStop(piece.color, target)) return false;
+    const lowered = board.terrainAt(from) === 'lowered';
+    if (lowered && piece.capturesDifferently) return false;
+    const direct = !lowered || board.areAdjacent(from, target);
+    const pieceContext = board === context.board ? context : { ...context, board };
+    if (piece.effects.length === 0) return direct && piece.attacks(pieceContext, from, target);
+    let attacks = () => direct && piece.attacks(pieceContext, from, target);
     for (const effect of piece.effects) {
       const rule = this.pieceEffect(effect);
+      if (rule.preventsCapture) return false;
       const modifyAttacks = rule.attacks?.bind(rule);
       if (modifyAttacks) {
         const next = attacks;
-        attacks = () => modifyAttacks(effect, context, piece, from, target, next);
+        attacks = () => modifyAttacks(effect, pieceContext, piece, from, target, next);
       }
     }
     return attacks();

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Model inspector · Random Chess</title>
+  <link rel="stylesheet" href="./ui/styles.css">
+  <script type="module" src="./ui/model-inspector.ts"></script>
+  <style>
+    .model-inspector {
+      display: grid; grid-template-columns: minmax(0, 1fr) minmax(270px, 330px);
+      align-items: start; gap: 16px; margin: 0 auto 24px;
+    }
+    .model-preview, .model-settings { min-width: 0; }
+    .model-toolbar, .model-settings-header, .model-field, .model-export-header {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px;
+    }
+    .model-toolbar { justify-content: flex-start; margin-bottom: 12px; }
+    .model-stage.has-3d { aspect-ratio: 1.16; min-height: 260px; overflow: hidden; }
+    .model-status, .model-help { color: var(--muted); font-size: .82rem; line-height: 1.45; }
+    .model-status { margin-top: 10px; }
+    .model-settings h2 { font-size: 1.1rem; }
+    .model-settings .button, .model-preview .button { min-height: 34px; }
+    .model-help { margin: 8px 0 0; }
+    .model-field { margin-top: 13px; font-size: .88rem; }
+    .model-field output { color: var(--muted); font-variant-numeric: tabular-nums; }
+    .model-field input { width: 100%; margin: 3px 0 0; accent-color: var(--green-dark); }
+    .model-measurements { font-variant-numeric: tabular-nums; }
+    .model-export { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+    .model-export textarea {
+      display: block; width: 100%; margin-top: 8px; padding: 8px; resize: vertical;
+      border: 1px solid var(--line); border-radius: 8px; background: #f6f7f1;
+      color: var(--green-dark); font: .78rem/1.45 Consolas, monospace;
+    }
+    #copy-scale-status { min-height: 1.2em; }
+    @media (max-width: 820px) {
+      .model-inspector { grid-template-columns: minmax(0, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header class="masthead">
+      <div class="brand"><h1>Model inspector</h1></div>
+      <a class="button button-outline" href="./">Back to game</a>
+    </header>
+    <main class="model-inspector">
+      <section class="panel model-preview" aria-label="Board preview">
+        <div class="model-toolbar">
+          <label for="model">Preview</label>
+          <select class="layout-select" id="model"><option value="opening">Opening position</option></select>
+          <button class="button button-outline" type="button" id="reload-models">Reload models</button>
+        </div>
+        <div class="board-frame model-stage has-3d" id="model-stage">
+          <canvas class="board-canvas" id="model-canvas" aria-label="Model preview in white and black"></canvas>
+        </div>
+        <p class="model-status" id="model-status">Right-drag to orbit. Scroll to zoom.</p>
+      </section>
+      <section class="panel model-settings" aria-labelledby="scale-heading">
+        <div class="model-settings-header">
+          <h2 id="scale-heading">Scale and proportions</h2>
+          <button class="button button-quiet" type="button" id="reset-scale">Reset</button>
+        </div>
+        <p class="model-help" id="scale-scope">The opening position edits the shared settings for the six standard pieces.</p>
+        <p class="model-help">1.00× means the current game size. Width and depth follow the piece as it turns.</p>
+        <div class="model-field">
+          <label for="scale-overall">Overall scale</label><output for="scale-overall" id="scale-overall-value">1.00×</output>
+          <input type="range" id="scale-overall" min="0.25" max="1.5" step="0.01" value="1">
+        </div>
+        <div class="model-field">
+          <label for="scale-width">Width</label><output for="scale-width" id="scale-width-value">1.00×</output>
+          <input type="range" id="scale-width" min="0.5" max="1.5" step="0.01" value="1">
+        </div>
+        <div class="model-field">
+          <label for="scale-height">Height</label><output for="scale-height" id="scale-height-value">1.00×</output>
+          <input type="range" id="scale-height" min="0.5" max="1.5" step="0.01" value="1">
+        </div>
+        <div class="model-field">
+          <label for="scale-depth">Depth</label><output for="scale-depth" id="scale-depth-value">1.00×</output>
+          <input type="range" id="scale-depth" min="0.5" max="1.5" step="0.01" value="1">
+        </div>
+        <p class="model-help model-measurements" id="model-measurements"></p>
+        <div class="model-export">
+          <div class="model-export-header">
+            <label for="scale-json">Scale settings</label>
+            <button class="button button-primary" type="button" id="copy-scale">Copy JSON</button>
+          </div>
+          <textarea id="scale-json" readonly rows="6" spellcheck="false"></textarea>
+          <p class="model-help" id="copy-scale-status" role="status"></p>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

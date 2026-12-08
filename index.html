@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f4f3ec">
   <title>Random Chess</title>
-  <link rel="stylesheet" href="/ui/styles.css">
-  <script type="module" src="/ui/lobby.ts"></script>
+  <link rel="stylesheet" href="./ui/styles.css">
+  <script type="module" src="./ui/lobby.ts"></script>
 </head>
 <body>
   <div class="page">
@@ -19,7 +19,7 @@
         </div>
       </div>
       <div class="match-setup" id="local-setup" hidden>
-        <a class="button button-quiet material-link" href="/materials" target="_blank" rel="noopener">Pawn finish editor</a>
+        <a class="button button-quiet material-link" href="./materials" target="_blank" rel="noopener">Pawn finish editor</a>
         <label class="layout-label" for="board-layout">Next board</label>
         <select class="layout-select" id="board-layout">
           <option value="standard">Standard</option>
@@ -64,28 +64,36 @@
       </div>
       <div class="seats" id="seats"></div>
       <div class="lobby-actions" id="seat-actions">
+        <label id="draw-vote-label" hidden>Turns per card
+          <input id="draw-vote" type="number" min="1" max="9007199254740991" step="1" required value="3">
+        </label>
         <button class="button button-quiet" id="release-seat" type="button">Spectate</button>
         <button class="button button-primary" id="lock-seat" type="button">Lock in</button>
       </div>
     </main>
 
     <main class="match" id="game" hidden>
+      <aside class="inspection" aria-label="Board inspection">
+        <div class="panel inspection-panel" id="inspection-panel">
+          <div id="piece-profile" hidden></div>
+          <div id="tile-profile"><p>Hover over a tile or focus it with the keyboard to inspect it.</p></div>
+        </div>
+        <div id="played-card" class="played-card" aria-live="polite" hidden></div>
+      </aside>
+
       <section class="board-section" aria-label="Chessboard">
         <div class="board-frame" id="board-stage">
           <canvas id="board-canvas" class="board-canvas" aria-hidden="true" hidden></canvas>
           <div class="board" id="board" role="group" aria-label="Board squares"></div>
         </div>
         <div class="board-controls">
-          <p id="board-hint" aria-live="polite"></p>
           <button class="button button-primary" id="play-card" type="button" hidden>Play card</button>
-          <button class="button button-quiet" id="cancel-selection" type="button" hidden>Cancel</button>
-          <button class="button button-quiet" id="flip-board" type="button">
-            <span aria-hidden="true">⇅</span> Flip board
-          </button>
+          <button class="button button-primary" id="pass-turn" type="button" hidden>Pass turn</button>
+          <button class="button button-outline" id="cancel-selection" type="button" hidden>Cancel</button>
         </div>
       </section>
 
-      <aside class="sidebar" aria-label="Match details">
+      <aside class="match-sidebar" aria-label="Match details">
         <section class="turn-panel" aria-label="Match status" aria-live="polite" aria-atomic="true">
           <span class="turn-piece piece" id="turn-piece" aria-hidden="true">♚</span>
           <div>
@@ -107,14 +115,6 @@
           </div>
         </section>
 
-        <section class="panel hand-panel" aria-labelledby="hand-title">
-          <div class="panel-heading">
-            <h2 id="hand-title"></h2>
-            <span class="card-count" id="card-count"></span>
-          </div>
-          <div id="card-content"></div>
-        </section>
-
         <section class="panel history-panel" aria-labelledby="history-title">
           <div class="panel-heading"><h2 id="history-title">Move history</h2></div>
           <p id="empty-history">Moves and card plays will appear here.</p>
@@ -126,6 +126,17 @@
           </div>
         </section>
       </aside>
+      <div class="graveyard graveyard-white" id="graveyard-white" role="group"></div>
+      <section class="card-shelf" aria-labelledby="hand-title">
+        <div class="shelf-heading">
+          <h2 id="hand-title"></h2>
+          <span id="card-count"></span>
+          <p id="draw-countdown" hidden></p>
+        </div>
+        <div id="card-content"></div>
+      </section>
+      <div class="graveyard graveyard-black" id="graveyard-black" role="group"></div>
+      <div class="card-preview" id="card-preview" aria-hidden="true" hidden></div>
     </main>
   </div>
 
@@ -134,6 +145,12 @@
       <h2 id="room-dialog-title"></h2>
       <label id="room-name-label">Room name
         <input id="room-name" name="name" maxlength="60" required>
+      </label>
+      <label id="room-mode-label">Game mode
+        <select id="room-mode" name="mode">
+          <option value="random">Random</option>
+          <option value="testing">Testing</option>
+        </select>
       </label>
       <label><span id="password-label">Password</span>
         <input id="room-password" name="password" type="password" maxlength="128" autocomplete="off">
@@ -149,8 +166,27 @@
     <form method="dialog">
       <h2 id="promotion-title">Promote your pawn</h2>
       <div id="promotion-options" class="promotion-options"></div>
-      <button class="button button-outline" value="cancel">Cancel</button>
+      <button id="cancel-promotion" class="button button-outline" value="cancel">Cancel</button>
     </form>
+  </dialog>
+
+  <dialog id="chessdle" aria-labelledby="chessdle-title" aria-describedby="chessdle-description">
+    <div class="chessdle-heading">
+      <h2 id="chessdle-title"></h2>
+      <output id="chessdle-timer" role="timer" aria-label="Time remaining" hidden></output>
+    </div>
+    <p id="chessdle-description" aria-live="polite"></p>
+    <div id="chessdle-rows" aria-label="Attempts" aria-live="polite" hidden></div>
+    <div id="chessdle-answer" hidden></div>
+    <div id="chessdle-input" hidden>
+      <div id="chessdle-palette" role="group" aria-label="Chess symbols"></div>
+      <button id="chessdle-erase" class="button button-quiet" type="button">Remove last</button>
+    </div>
+    <div class="chessdle-actions">
+      <button id="chessdle-cancel" class="button button-outline" type="button" hidden>Cancel</button>
+      <button id="chessdle-forfeit" class="button button-outline" type="button" hidden>Forfeit</button>
+      <button id="chessdle-primary" class="button button-primary" type="button" autofocus></button>
+    </div>
   </dialog>
 </body>
 </html>

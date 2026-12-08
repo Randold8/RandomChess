@@ -1,7 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { kingFragments } from '../ui/board-meshes.ts';
-import { fragmentRotation, simulateKingShatter } from '../ui/king-shatter.ts';
+import { kingFragments, pieceFragments, pieceMeshes } from '../ui/board-meshes.ts';
+import { fragmentRotation, headPopDuration, headPopTiming, simulateCaptureKnockback, simulateHeadRoll, simulateKingShatter } from '../ui/king-shatter.ts';
+
+test('a detached head bounces, rolls and stays visible for two seconds after release', () => {
+  const { body, advanceTo } = simulateHeadRoll([1.5, 0.66, -1.5], Math.PI, 0.24, () => 0, []);
+  advanceTo(0.36);
+  assert.ok(body.y > 0.66);
+  advanceTo(0.58);
+  assert.ok(body.vy > 0);
+  advanceTo(1.1);
+  const initial = { x: body.x, angle: body.angle };
+  advanceTo(2);
+  assert.ok(Math.abs(body.x - initial.x) > 0.25);
+  assert.ok(body.angle - initial.angle > 1);
+  assert.equal(headPopTiming(2090).headOpacity, 1);
+  assert.equal(headPopTiming(2090).bodyOpacity, 0);
+  assert.equal(headPopTiming(headPopDuration).headOpacity, 0);
+});
 
 test('the king can fracture into centered meshes with finite vertices and normals', () => {
   const fragments = kingFragments();
@@ -11,6 +27,19 @@ test('the king can fracture into centered meshes with finite vertices and normal
     assert.ok(vertices.every(Number.isFinite));
     assert.ok(center.every(Number.isFinite));
     assert.ok(radius > 0);
+  }
+});
+
+test('a crowned rook or bishop fractures at its own model height', () => {
+  const meshes = pieceMeshes();
+  for (const solid of [meshes.rook, [...meshes.bishop, ...meshes.bishopRecess]]) {
+    const fragments = pieceFragments(solid);
+    const originalHeight = Math.max(...solid.filter((_value, index) => index % 6 === 1));
+    assert.ok(fragments.length >= 12);
+    assert.ok(fragments.every(({ vertices }) => vertices.every(Number.isFinite)));
+    const fragmentHeight = Math.max(...fragments.map(({ vertices, center }) => center[1] +
+      Math.max(...vertices.filter((_value, index) => index % 6 === 1))));
+    assert.ok(Math.abs(originalHeight - fragmentHeight) < 1e-8);
   }
 });
 
@@ -61,6 +90,25 @@ test('a fragment ricochets off another piece and can pass above a shorter piece'
   assert.ok(overPiece.bodies[0].x > piece.x);
 });
 
+test('capture knockback propels the whole model, bounces, and jolts a struck piece', () => {
+  const floor = (x: number, z: number) => Math.abs(x) < 4 && Math.abs(z) < 4 ? 0 : undefined;
+  const standing = { x: 1.05, y: 0, z: 0, height: 0.83, radius: 0.29 };
+  const launch = () => simulateCaptureKnockback([0, 0.34, 0], 0, 0, 0.28, floor, [standing]);
+  const flight = launch();
+  assert.ok(flight.body.vx > 7);
+  flight.advanceTo(0.04);
+  assert.ok(flight.body.x > 0.2 && flight.body.angle > 0);
+  flight.advanceTo(0.14);
+  assert.ok(flight.body.vx < 0);
+  assert.ok(flight.nudge(0, 0.14)[0] > 0);
+  assert.ok(Math.abs(flight.nudge(0, 0.9)[0]) < 0.001);
+  const frameSkip = launch();
+  frameSkip.advanceTo(0.14);
+  assert.deepEqual(frameSkip.body, flight.body);
+  const edge = simulateCaptureKnockback([3.5, 0.34, 0], 0, 0, 0.28, floor, []);
+  assert.ok(edge.body.vx < 1 && Math.abs(edge.body.vz) > 7);
+});
+
 test('a fragment at the edge usually aims toward tiles while a high roll keeps its outward path', () => {
   const fragment = { vertices: [], center: [0.1, 0.45, 0] as const, radius: 0.15 };
   const edge = [3.5, 0, 0] as const;
@@ -84,4 +132,16 @@ test('a fragment at the edge usually aims toward tiles while a high roll keeps i
     return extension ? 0 : boardHeightAt(x, z);
   });
   assert.deepEqual(withExtension.bodies[0], launch(0.95).bodies[0]);
+});
+
+test('a paradox throws pieces outward from the same blast center', () => {
+  const fragment = { vertices: [], center: [0, 0.45, 0] as const, radius: 0.15 };
+  const options = { blastCenter: [0, 0] as const, random: () => 0.5 };
+  const west = simulateKingShatter([fragment], [-1, 0, 0], 0, () => 0, options);
+  const east = simulateKingShatter([fragment], [1, 0, 0], 0, () => 0, options);
+  assert.ok(west.bodies[0].vx < -10 && east.bodies[0].vx > 10);
+  west.advanceTo(0.1);
+  east.advanceTo(0.1);
+  assert.ok(west.bodies[0].x < -2 && east.bodies[0].x > 2);
+  assert.ok(west.bodies[0].y > 0.65 && east.bodies[0].y > 0.65);
 });

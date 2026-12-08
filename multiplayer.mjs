@@ -1,8 +1,10 @@
 import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { WebSocket, WebSocketServer } from 'ws';
-import { applyAction, gameStatus } from './src/engine.ts';
-import { newMatch } from './src/multiplayer/game.ts';
+import { applyAction, chessdleCard, gameStatus, isSquare, publicGameStatus } from './src/engine.ts';
+import { ChessdleRound, isChessdlePattern } from './src/rules/chessdle.ts';
+import { addCardToHand, newMatch, turnsUntilDraw } from './src/multiplayer/game.ts';
+import { isDrawVote, RandomDeck, resolveDrawInterval } from './src/multiplayer/random-deck.ts';
 import { decodeTurn, encodeTurn, socketPath, socketProtocol } from './src/multiplayer/packets.ts';
 
 const derivePassword = promisify(scrypt);
@@ -20,8 +22,8 @@ function readPassword(value) {
   return password;
 }
 
-function permitUpgrade(request) {
-  if (request.url !== socketPath) return false;
+function permitUpgrade(request, endpoint) {
+  if (request.url !== endpoint) return false;
   if (!request.headers['sec-websocket-protocol']?.split(',').some(value => value.trim() === socketProtocol)) return false;
   if (!request.headers.origin) return true;
   try {
@@ -32,7 +34,8 @@ function permitUpgrade(request) {
   }
 }
 
-export function attachMultiplayer(server) {
+export function attachMultiplayer(server, basePath = '') {
+  const endpoint = basePath + socketPath;
   const sockets = new WebSocketServer({
     noServer: true,
     maxPayload: 16 * 1024,
@@ -42,7 +45,7 @@ export function attachMultiplayer(server) {
   const clients = new Set();
 
   server.on('upgrade', (request, socket, head) => {
-    if (!permitUpgrade(request)) {
+    if (!permitUpgrade(request, endpoint)) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       return;
     }
@@ -66,7 +69,7 @@ export function attachMultiplayer(server) {
   function summary(room) {
     const seated = colors.filter(color => room.seats[color]).length;
     return {
-      id: room.id, name: room.name, passwordRequired: Boolean(room.password), phase: phases(room),
+      id: room.id, name: room.name, mode: room.mode, passwordRequired: Boolean(room.password), phase: phases(room),
       seated, spectators: room.members.size - seated,
     };
   }
@@ -74,7 +77,7 @@ export function attachMultiplayer(server) {
   function roomUpdate(room, client) {
     const seat = color => {
       const entry = room.seats[color];
-      return entry ? { yours: entry.client === client, ready: entry.ready, rematch: entry.rematch } : null;
+      return entry ? { yours: entry.client === client, ready: entry.ready, rematch: entry.rematch, drawVote: entry.ready ? entry.drawVote : null } : null;
     };
     send(client, {
       type: 'room',
@@ -82,7 +85,8 @@ export function attachMultiplayer(server) {
         ...summary(room),
         seats: { white: seat('white'), black: seat('black') },
         generation: room.match?.generation ?? null,
-        ply: room.match?.state.ply ?? 0,
+        drawEvery: room.match?.draw?.interval ?? null,
+        ply: room.match?.state.sequence ?? 0,
         result: room.match?.result ?? null,
       },
     });
@@ -105,6 +109,7 @@ export function attachMultiplayer(server) {
   }
 
   function wait(room) {
+    room.match?.chessdle?.close();
     room.match = null;
     for (const seat of Object.values(room.seats)) {
       if (seat) {
@@ -132,11 +137,24 @@ export function attachMultiplayer(server) {
     }
   }
 
+  function sendTurn(record, color, client) {
+    const draw = record.privateDraw;
+    send(client, draw && draw.color === color ? draw.bytes : record.publicBytes);
+  }
+
   function replay(room, client) {
     const match = room.match;
     if (!match) return;
-    send(client, { type: 'sync', generation: match.generation, ply: match.state.ply });
-    for (const packet of match.packets) send(client, packet);
+    send(client, { type: 'sync', generation: match.generation, ply: match.state.sequence });
+    const color = seating(room, client);
+    for (const record of match.packets) sendTurn(record, color, client);
+    sendChessdle(match, [client]);
+  }
+
+  function sendChessdle(match, recipients) {
+    if (!match.chessdle || !match.state.chessdle) return;
+    const message = { type: 'chessdle', generation: match.generation, sequence: match.state.chessdle.sequence, view: match.chessdle.view() };
+    for (const client of recipients) send(client, message);
   }
 
   function join(room, client) {
@@ -148,7 +166,11 @@ export function attachMultiplayer(server) {
 
   function start(room) {
     for (const seat of Object.values(room.seats)) seat.rematch = false;
-    room.match = { generation: ++room.generation, state: newMatch(), packets: [], result: null };
+    const draw = room.mode === 'random' ? {
+      interval: resolveDrawInterval(room.seats.white.drawVote, room.seats.black.drawVote),
+      deck: new RandomDeck(),
+    } : null;
+    room.match = { generation: ++room.generation, state: newMatch(undefined, room.mode), packets: [], result: null, draw, chessdle: null };
   }
 
   async function roomCommand(client, message) {
@@ -157,12 +179,14 @@ export function attachMultiplayer(server) {
       requireCondition(!room, 'Leave your current room first.');
       const name = typeof message.name === 'string' ? message.name.trim() : '';
       requireCondition(name.length > 0 && name.length <= 60, 'Enter a room name between 1 and 60 characters.');
+      const mode = message.mode === undefined ? 'testing' : message.mode;
+      requireCondition(mode === 'random' || mode === 'testing', 'Choose Random or Testing mode.');
       const password = readPassword(message.password);
       const salt = password ? randomBytes(16) : null;
       const digest = salt ? await derivePassword(password, salt, 32) : null;
       if (!clients.has(client)) return;
       const created = {
-        id: randomUUID(), name, password: salt ? { salt, digest } : null, generation: 0, match: null,
+        id: randomUUID(), name, mode, password: salt ? { salt, digest } : null, generation: 0, match: null,
         members: new Set(), seats: { white: null, black: null },
       };
       rooms.set(created.id, created);
@@ -189,6 +213,13 @@ export function attachMultiplayer(server) {
     const color = seating(room, client);
     const seat = color ? room.seats[color] : null;
     switch (message?.type) {
+      case 'chessdleCreate':
+      case 'chessdleStart':
+      case 'chessdleGuess':
+      case 'chessdleForfeit':
+      case 'chessdleContinue':
+        chessdleCommand(room, color, message);
+        return;
       case 'leave':
         leave(client);
         return;
@@ -203,11 +234,16 @@ export function attachMultiplayer(server) {
         if (next === color || (next === null && !color)) return;
         requireCondition(next === null || !room.seats[next], 'That color already has a player.');
         if (color) room.seats[color] = null;
-        if (next) room.seats[next] = { client, ready: false, rematch: false };
+        if (next) room.seats[next] = { client, ready: false, rematch: false, drawVote: null };
         break;
       }
       case 'ready':
         requireCondition(!room.match && seat && typeof message.ready === 'boolean', 'Choose a color before locking in.');
+        if (message.ready && room.mode === 'random') {
+          requireCondition(!seat.ready, 'Unlock your seat before changing your vote.');
+          requireCondition(isDrawVote(message.drawVote), 'Vote for a positive whole number of turns.');
+          seat.drawVote = message.drawVote;
+        }
         seat.ready = message.ready;
         if (room.seats.white?.ready && room.seats.black?.ready) start(room);
         break;
@@ -236,26 +272,77 @@ export function attachMultiplayer(server) {
     const room = client.room;
     const match = room?.match;
     requireCondition(packet.type === 'command' && match && !match.result, 'There is no active match.');
-    requireCondition(packet.generation === match.generation && packet.ply === match.state.ply, 'That turn is out of date.');
+    requireCondition(packet.generation === match.generation && packet.ply === match.state.sequence, 'That action is out of date.');
     requireCondition(seating(room, client) === match.state.turn, 'It is not your turn.');
+    requireCondition(packet.action.type !== 'playCard' || packet.action.card !== chessdleCard, 'Enter a Chessdle pattern first.');
+    acceptAction(room, packet.action);
+  }
+
+  function chessdleCommand(room, color, message) {
+    const { match } = room;
+    requireCondition(match && !match.result && message.generation === match.generation
+      && message.sequence === match.state.sequence, 'That Chessdle action is out of date.');
+    requireCondition(color === match.state.turn, 'It is not your turn.');
+    if (message.type === 'chessdleCreate') {
+      requireCondition(isSquare(message.target) && isChessdlePattern(message.pattern), 'Choose a piece and five Chessdle symbols.');
+      acceptAction(room, { type: 'playCard', card: chessdleCard, target: message.target }, message.pattern);
+      return;
+    }
+    const round = match.chessdle;
+    requireCondition(round, 'There is no active Chessdle challenge.');
+    let accepted;
+    switch (message.type) {
+      case 'chessdleStart': accepted = round.start(); break;
+      case 'chessdleGuess': accepted = round.guess(message.pattern, message.attempt); break;
+      case 'chessdleForfeit': accepted = round.forfeit(); break;
+      case 'chessdleContinue': accepted = round.continue(); break;
+    }
+    if (!accepted) sendChessdle(match, room.members);
+  }
+
+  function acceptAction(room, action, pattern) {
+    const { match } = room;
     const rolls = [];
     let next;
     try {
-      next = applyAction(match.state, packet.action, () => {
+      next = applyAction(match.state, action, () => {
         const value = Math.random();
         rolls.push(value);
         return value;
       });
     } catch (error) {
-      if (error.message === 'Illegal action for ' + match.state.turn) throw new RequestError('That move or card play is illegal.');
+      if (error.message === 'Illegal action for ' + match.state.turn) throw new RequestError('That action is illegal.');
       throw error;
     }
     const status = gameStatus(next);
-    const accepted = encodeTurn({ ...packet, type: 'accepted', ply: next.ply, rolls });
+    const color = match.state.turn;
+    const outcome = !match.draw ? undefined
+      : status.type === 'checkmate' && status.winner === 'yellow' ? 'yellow'
+      : status.type === 'playing' && publicGameStatus(next).type !== 'playing' ? 'playing'
+      : undefined;
+    const accepted = {
+      type: 'accepted', generation: match.generation, action, ply: next.sequence, rolls,
+      ...(outcome && { outcome }),
+    };
+    const record = { publicBytes: encodeTurn(accepted) };
+    if (next.ply !== match.state.ply && status.type === 'playing' && match.draw && turnsUntilDraw(match.state.ply, color, match.draw.interval) === 1) {
+      const card = match.draw.deck.draw(color);
+      next = addCardToHand(next, color, card);
+      record.privateDraw = { color, bytes: encodeTurn({ ...accepted, drawnCard: card }) };
+    }
     match.state = next;
-    match.packets.push(accepted);
+    if (pattern && next.chessdle) {
+      const round = new ChessdleRound(pattern, () => sendChessdle(match, room.members), won => {
+        if (room.match !== match || match.chessdle !== round) return;
+        match.chessdle = null;
+        acceptAction(room, { type: 'resolveChessdle', won });
+      });
+      match.chessdle = round;
+    }
+    match.packets.push(record);
     if (status.type !== 'playing') match.result = status;
-    for (const member of room.members) send(member, accepted);
+    for (const member of room.members) sendTurn(record, seating(room, member), member);
+    if (pattern) sendChessdle(match, room.members);
     if (match.result) publish(room);
   }
 
@@ -277,7 +364,7 @@ export function attachMultiplayer(server) {
         socket.close(1008, 'Too many requests');
         return;
       }
-      const scope = binary ? 'turn' : 'room';
+      let scope = binary ? 'turn' : 'room';
       if (client.working) {
         send(client, { type: 'error', scope, message: 'Wait for your previous request to finish.' });
         return;
@@ -292,6 +379,7 @@ export function attachMultiplayer(server) {
           } catch {
             throw new RequestError('Invalid room message.');
           }
+          if (message?.type === 'chessdleCreate') scope = 'turn';
           await roomCommand(client, message);
         }
       } catch (error) {
@@ -316,6 +404,7 @@ export function attachMultiplayer(server) {
   heartbeat.unref();
   server.on('close', () => {
     clearInterval(heartbeat);
+    for (const room of rooms.values()) room.match?.chessdle?.close();
     sockets.close();
   });
 }

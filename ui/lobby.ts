@@ -1,8 +1,9 @@
-import { closeOnlineMatch, openOnlineMatch, refreshOnlineControls, showOnlineTurn } from './app.ts';
-import type { Action, Color } from '../src/engine.ts';
+import { closeOnlineMatch, openOnlineMatch, refreshOnlineControls, showChessdle, showOnlineTurn } from './app.ts';
+import type { Action, Color, PieceColor, Square } from '../src/engine.ts';
+import type { ChessdlePattern } from '../src/rules/chessdle.ts';
 import { decodeTurn, encodeTurn, socketPath, socketProtocol } from '../src/multiplayer/packets.ts';
 import type { AcceptedPacket } from '../src/multiplayer/packets.ts';
-import type { RoomCommand, RoomEvent, RoomSummary, RoomView } from '../src/multiplayer/rooms.ts';
+import type { ChessdleReply, GameMode, RoomCommand, RoomEvent, RoomSummary, RoomView } from '../src/multiplayer/rooms.ts';
 
 function byId<Element extends HTMLElement = HTMLElement>(id: string): Element {
   const element = document.getElementById(id);
@@ -19,6 +20,8 @@ const notice = byId('network-notice');
 const roomDialog = byId<HTMLDialogElement>('room-dialog');
 const roomForm = byId<HTMLFormElement>('room-form');
 const nameInput = byId<HTMLInputElement>('room-name');
+const modeInput = byId<HTMLSelectElement>('room-mode');
+const drawVote = byId<HTMLInputElement>('draw-vote');
 const passwordInput = byId<HTMLInputElement>('room-password');
 const listStatus = byId('room-list-status');
 const createRoom = byId<HTMLButtonElement>('create-room');
@@ -27,7 +30,8 @@ const lockSeat = byId<HTMLButtonElement>('lock-seat');
 const releaseSeat = byId<HTMLButtonElement>('release-seat');
 const voteRematch = byId<HTMLButtonElement>('rematch');
 const resultPanel = byId('match-result');
-const local = location.pathname === '/local';
+const gameBase = new URL('../', import.meta.url);
+const local = location.pathname === new URL('local', gameBase).pathname;
 
 let socket: WebSocket | null = null;
 let screen: 'title' | 'browser' = 'title';
@@ -52,8 +56,12 @@ function ownColor(): Color | null {
   return null;
 }
 
-function nameOf(color: Color): string {
-  return color === 'white' ? 'White' : 'Black';
+function nameOf(color: PieceColor): string {
+  return color[0].toUpperCase() + color.slice(1);
+}
+
+function modeName(mode: GameMode) {
+  return mode === 'random' ? 'Random' : 'Testing';
 }
 
 function setNotice(message = '') {
@@ -86,6 +94,17 @@ function canSubmit() {
   return connected() && room?.phase === 'playing' && !pendingMove && !presentingTurn && !waitingForSync;
 }
 
+function createChessdle(target: Square, pattern: ChessdlePattern) {
+  if (!canSubmit() || room?.generation == null) return;
+  send({ type: 'chessdleCreate', generation: room.generation, sequence: receivedPly, target, pattern });
+  pendingMove = true;
+}
+
+function replyChessdle(sequence: number, command: ChessdleReply) {
+  if (!canSubmit() || room?.generation == null || sequence !== receivedPly) return;
+  send({ ...command, generation: room.generation, sequence });
+}
+
 function clearBoardStream() {
   if (boardOpen) closeOnlineMatch();
   boardOpen = false;
@@ -104,7 +123,12 @@ function installBoard(turns: readonly AcceptedPacket[]) {
   boardOpen = true;
   render();
   try {
-    openOnlineMatch({ color: ownColor(), canSubmit, submit }, turns);
+    if (!room) throw new Error('Missing room');
+    const color = ownColor();
+    const draw = room.drawEvery === null ? undefined : { color, drawEvery: room.drawEvery };
+    if (room.mode === 'random' && !draw) throw new Error('Missing draw interval');
+    const matchSeed = room.id + ':' + room.generation;
+    openOnlineMatch({ color, draw, matchSeed, canSubmit, submit, createChessdle, replyChessdle }, turns);
   } catch {
     clearBoardStream();
     setNotice('The match could not be loaded. Exit the room and rejoin to try again.');
@@ -113,9 +137,14 @@ function installBoard(turns: readonly AcceptedPacket[]) {
 }
 
 function acceptRoom(next: RoomView | null) {
+  const previousColor = ownColor();
   const changedRoom = next?.id !== room?.id;
   const changedMatch = next?.generation !== room?.generation;
   room = next;
+  const nextColor = ownColor();
+  if (changedRoom || previousColor !== nextColor) {
+    drawVote.value = String((nextColor && next?.seats[nextColor]?.drawVote) || drawVote.defaultValue);
+  }
   if (changedRoom || changedMatch) {
     clearBoardStream();
     setNotice();
@@ -193,6 +222,9 @@ function receiveEvent(event: RoomEvent) {
         render();
       } else installBoard([]);
       break;
+    case 'chessdle':
+      if (boardOpen && event.generation === room?.generation) showChessdle(event.sequence, event.view);
+      break;
     case 'error':
       if (event.scope === 'turn') {
         pendingMove = false;
@@ -205,7 +237,7 @@ function receiveEvent(event: RoomEvent) {
 
 function connect() {
   if (socket && socket.readyState !== WebSocket.CLOSED) return;
-  const url = new URL(socketPath, location.href);
+  const url = new URL('.' + socketPath, gameBase);
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const connection = new WebSocket(url, socketProtocol);
   connection.binaryType = 'arraybuffer';
@@ -266,7 +298,7 @@ function renderRooms() {
     name.textContent = summary.name;
     const state = summary.phase === 'waiting' ? summary.seated + '/2 seats taken'
       : summary.phase === 'playing' ? 'Match in progress' : 'Match finished';
-    content.append(name, detail(state + (summary.passwordRequired ? ' · Password required' : '')));
+    content.append(name, detail(modeName(summary.mode) + ' · ' + state + (summary.passwordRequired ? ' · Password required' : '')));
     const label = summary.phase === 'waiting' && summary.seated < 2 ? 'Join' : 'Spectate';
     item.append(content, button(label, () => {
       if (summary.passwordRequired) promptRoom(summary);
@@ -280,9 +312,12 @@ function renderWaiting(current: RoomView) {
   const color = ownColor();
   const mySeat = color && current.seats[color];
   byId('waiting-title').textContent = current.name;
-  byId('waiting-status').textContent = current.phase === 'waiting'
-    ? (current.seated + current.spectators === 1 ? 'Waiting for another player.' : 'Waiting for both players to lock in.')
-    : 'Loading the match…';
+  const message = current.phase !== 'waiting' ? 'Loading the match…'
+    : current.seated + current.spectators === 1 ? 'Waiting for another player.'
+    : current.mode === 'random' ? 'Vote on the draw interval when you lock in.' : 'Waiting for both players to lock in.';
+  byId('waiting-status').textContent = modeName(current.mode) + ' · ' + message;
+  byId('draw-vote-label').hidden = current.mode !== 'random' || !mySeat;
+  drawVote.disabled = Boolean(mySeat && mySeat.ready);
   byId('seat-actions').hidden = current.phase !== 'waiting' || !mySeat;
   lockSeat.textContent = mySeat && mySeat.ready ? 'Unlock' : 'Lock in';
   releaseSeat.disabled = Boolean(mySeat && mySeat.ready);
@@ -293,7 +328,8 @@ function renderWaiting(current: RoomView) {
     heading.textContent = nameOf(side);
     panel.className = 'seat';
     const state = seat ? (seat.yours ? 'You' : 'Player') + (seat.ready ? ' · Locked in' : ' · Choosing') : 'Open seat';
-    panel.append(heading, detail(state));
+    const vote = seat?.drawVote;
+    panel.append(heading, detail(vote == null ? state : state + ' · ' + vote + (vote === 1 ? ' turn per card' : ' turns per card')));
     if (!seat && current.phase === 'waiting' && !(mySeat && mySeat.ready)) {
       panel.append(button('Play ' + nameOf(side), () => send({ type: 'seat', color: side })));
     }
@@ -308,8 +344,7 @@ function renderResult() {
   const color = ownColor();
   const mine = color ? room.seats[color] : null;
   byId('result-title').textContent = result.type === 'checkmate' ? nameOf(result.winner) + ' wins' : 'Draw';
-  byId('result-detail').textContent = result.type === 'checkmate' ? 'Checkmate'
-    : result.type === 'stalemate' ? 'Stalemate' : 'Both players lost their last king';
+  byId('result-detail').textContent = result.type === 'checkmate' ? 'Checkmate' : 'Both players lost their last king';
   byId('result-actions').hidden = !mine;
   const opponent = color === 'white' ? room.seats.black : room.seats.white;
   voteRematch.disabled = Boolean(mine?.rematch);
@@ -327,8 +362,10 @@ function render() {
   const subtitle = byId('site-subtitle');
   subtitle.hidden = !local && !boardOpen;
   const color = ownColor();
+  const interval = room?.drawEvery;
+  const matchDetails = interval == null ? '' : ' · Draw every ' + interval + (interval === 1 ? ' turn' : ' turns');
   subtitle.textContent = local ? 'Local two-player match'
-    : room ? room.name + (color ? ' · You play ' + nameOf(color) : ' · Spectating') : '';
+    : room ? room.name + ' · ' + modeName(room.mode) + matchDetails + (color ? ' · You play ' + nameOf(color) : ' · Spectating') : '';
   if (!browser.hidden) renderRooms();
   if (!waiting.hidden && room) renderWaiting(room);
   renderResult();
@@ -339,6 +376,7 @@ function promptRoom(join: RoomSummary | null) {
   roomForm.reset();
   byId('room-dialog-title').textContent = join ? 'Join ' + join.name : 'Create room';
   byId('room-name-label').hidden = join !== null;
+  byId('room-mode-label').hidden = join !== null;
   nameInput.required = join === null;
   passwordInput.required = join !== null;
   byId('password-label').textContent = join ? 'Password' : 'Password (optional)';
@@ -365,14 +403,17 @@ roomForm.addEventListener('submit', event => {
   event.preventDefault();
   const password = passwordInput.value;
   const command: RoomCommand = joining ? { type: 'join', roomId: joining.id, password }
-    : { type: 'create', name: nameInput.value, password };
+    : { type: 'create', name: nameInput.value, mode: modeInput.value as GameMode, password };
   roomDialog.close();
   send(command);
 });
 lockSeat.addEventListener('click', () => {
   const color = ownColor();
   const seat = color && room?.seats[color];
-  if (seat) send({ type: 'ready', ready: !seat.ready });
+  if (!seat) return;
+  if (!seat.ready && room?.mode === 'random') {
+    if (drawVote.reportValidity()) send({ type: 'ready', ready: true, drawVote: drawVote.valueAsNumber });
+  } else send({ type: 'ready', ready: !seat.ready });
 });
 releaseSeat.addEventListener('click', () => send({ type: 'seat', color: null }));
 for (const id of ['match-exit', 'waiting-exit', 'result-exit']) {

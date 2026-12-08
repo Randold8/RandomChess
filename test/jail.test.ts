@@ -41,7 +41,7 @@ test('each side sends a selected piece to its own isolated tile', () => {
   assert.equal(blackPlayed.board.hasTile(squareAt(-1, 3)), false);
   assert.equal(pieceAt(blackPlayed, jailSquares.black), pieceAt(state, 'g8'));
   assert.equal(pieceAt(blackPlayed, jailSquares.white), pawn);
-  assert.equal(legalActions(blackPlayed).some(action => action.type !== 'playCard' && action.from === jailSquares.white), false);
+  assert.equal(legalActions(blackPlayed).some(action => 'from' in action && action.from === jailSquares.white), false);
 });
 
 test('knights can enter and escape jail across the void while sliding pieces cannot move across it', () => {
@@ -62,7 +62,7 @@ test('knights can enter and escape jail across the void while sliding pieces can
 
   const rookJailed = imprison(state, 'f5');
   const canTryEscape = move(rookJailed, 'b8', 'c6');
-  assert.equal(legalActions(canTryEscape).some(action => action.type !== 'playCard' && action.from === jailSquares.white), false);
+  assert.equal(legalActions(canTryEscape).some(action => 'from' in action && action.from === jailSquares.white), false);
   const approached = createPosition({
     ...kings, h6: { color: 'black', kind: 'knight' },
     [jailSquares.white]: { color: 'white', kind: 'rook' },

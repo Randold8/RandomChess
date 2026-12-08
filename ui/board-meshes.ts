@@ -1,6 +1,11 @@
 import { squareAt, squareCoordinates, squareIndex } from '../src/engine.ts';
 import type { Square, Terrain, TerrainChanges } from '../src/engine.ts';
 
+import publishedModels from '../src/models/chess-models.ts';
+
+type PublishedMesh = { vertices: number[]; headCut?: number; recess?: number[]; eyes?: number[] };
+const authoredModels: Readonly<Record<string, PublishedMesh>> = publishedModels;
+
 export type Vec3 = readonly [number, number, number];
 type Profile = readonly (readonly [radius: number, height: number])[];
 
@@ -13,7 +18,7 @@ function triangle(data: number[], a: Vec3, b: Vec3, c: Vec3, flatNormal?: Vec3) 
     ab[0] * ac[1] - ab[1] * ac[0],
   ];
   const length = Math.hypot(...cross);
-  if (length < 0.00001) return;
+  if (length < 1e-10) return;
   const normal = flatNormal ?? cross.map(value => value / length);
   for (const point of [a, b, c]) data.push(...point, ...normal);
 }
@@ -337,21 +342,53 @@ export function pieceMeshes(): Record<string, number[]> {
     crownedJumper: (data: number[]) => jumper(data, true),
   };
   const meshes = Object.fromEntries(Object.entries(builders).map(([kind, build]) => {
+    if (authoredModels[kind]) return [kind, authoredModels[kind].vertices];
     const vertices: number[] = [];
     build(vertices);
     smoothCurves(vertices);
     return [kind, vertices];
   }));
-  return { ...meshes, bishopRecess };
+  for (const [name, model] of Object.entries(authoredModels)) meshes[name] = model.vertices;
+  return { ...meshes, bishopRecess: authoredModels.bishop ? authoredModels.bishop.recess ?? [] : bishopRecess };
+}
+
+export function knightEyeMesh(): readonly number[] {
+  return authoredModels.knight?.eyes ?? [];
+}
+
+export function pieceHeadCut(kind: string): number {
+  const neckHeights: Readonly<Record<string, number>> = {
+    pawn: 0.425, rook: 0.545, knight: 0.455, bishop: 0.548, queen: 0.58,
+    king: 0.61, jumper: 0.146, crownedJumper: 0.227,
+  };
+  return authoredModels[kind]?.headCut ?? neckHeights[kind] ?? neckHeights.pawn;
+}
+
+export function splitPieceHead(kind: string, solid: readonly number[]) {
+  const height = pieceHeadCut(kind);
+  const body: number[] = [];
+  const head: number[] = [];
+  clipSolid(body, body, solid, [0, 1, 0], height);
+  clipSolid(head, head, solid, [0, -1, 0], -height);
+  smoothCurves(body);
+  smoothCurves(head);
+  return { body, head, height };
 }
 
 export type FragmentMesh = { vertices: number[]; center: Vec3; radius: number };
 
 export function kingFragments(): FragmentMesh[] {
+  if (authoredModels.king) return pieceFragments(authoredModels.king.vertices);
   const solid: number[] = [];
   king(solid);
+  return pieceFragments(solid);
+}
+
+export function pieceFragments(solid: readonly number[]): FragmentMesh[] {
   const fragments: FragmentMesh[] = [];
-  const levels = [-0.01, 0.13, 0.34, 0.56, 0.77, 1];
+  let height = 0;
+  for (let index = 1; index < solid.length; index += 6) height = Math.max(height, solid[index]);
+  const levels = [-0.01, 0.13, 0.34, 0.56, 0.77, 1].map(level => level * height / 0.98);
   const cut = (source: number[], plane: Vec3, limit: number) => {
     const slice: number[] = [];
     clipSolid(slice, slice, source, plane, limit);
@@ -393,6 +430,43 @@ export function kingFragments(): FragmentMesh[] {
     }
   }
   return fragments;
+}
+
+export function floatingCrownMesh(): number[] {
+  const vertices: number[] = [];
+  const sides = 48;
+  const points = 6;
+  function edge(index: number, radius: number, top: boolean): Vec3 {
+    const angle = index * Math.PI * 2 / sides;
+    const phase = index % (sides / points) / (sides / points);
+    const peak = Math.abs(2 * phase - 1) ** 2;
+    return [radius * Math.cos(angle), top ? 0.045 + 0.095 * peak : 0, radius * Math.sin(angle)];
+  }
+  function quad(a: Vec3, b: Vec3, c: Vec3, d: Vec3) {
+    triangle(vertices, a, b, c);
+    triangle(vertices, a, c, d);
+  }
+  for (let index = 0; index < sides; index++) {
+    const next = index + 1;
+    const a = edge(index, 0.13, false);
+    const b = edge(next, 0.13, false);
+    const c = edge(index, 0.158, true);
+    const d = edge(next, 0.158, true);
+    const innerA = edge(index, 0.106, false);
+    const innerB = edge(next, 0.106, false);
+    const innerC = edge(index, 0.135, true);
+    const innerD = edge(next, 0.135, true);
+    quad(a, c, d, b);
+    quad(innerA, innerB, innerD, innerC);
+    quad(c, innerC, innerD, d);
+    quad(a, b, innerB, innerA);
+  }
+  for (let index = 0; index < points; index++) {
+    const [x, y, z] = edge(index * sides / points, 0.146, true);
+    sphere(vertices, 0.016, y, x, z, 12);
+  }
+  smoothCurves(vertices);
+  return vertices;
 }
 
 export function bubbleSphere(): number[] {
@@ -459,6 +533,35 @@ export function tileTargetMeshes() {
   lathe(ring, [[0.392, 0], [0.35, 0]], 0, 0, 64);
   lathe(fill, [[0.35, 0], [0, 0]], 0, 0, 64);
   return { dot, ring, fill };
+}
+
+export function queenStampMesh(): number[] {
+  const vertices: number[] = [];
+  const silhouette: readonly Point[] = [
+    [-0.128, 0.055], [-0.153, -0.105], [-0.074, -0.025], [-0.073, -0.14], [-0.025, -0.05],
+    [0, -0.167], [0.025, -0.05], [0.073, -0.14], [0.074, -0.025], [0.153, -0.105],
+    [0.128, 0.055], [0.088, 0.081], [0.063, 0.111], [0.109, 0.138], [0.117, 0.164],
+    [-0.117, 0.164], [-0.109, 0.138], [-0.063, 0.111], [-0.088, 0.081],
+  ];
+  function point(index: number): Vec3 {
+    const [x, z] = silhouette[index];
+    return [x - 0.28, 0, z + 0.25];
+  }
+  for (const [a, b, c] of profileTriangles(silhouette)) {
+    triangle(vertices, point(a), point(c), point(b), [0, 1, 0]);
+  }
+  for (const index of [1, 3, 5, 7, 9]) {
+    const [x, , z] = point(index);
+    lathe(vertices, [[0.021, 0], [0, 0]], x, z - 0.027, 12);
+  }
+  return vertices;
+}
+
+export function aimArrowMesh(): number[] {
+  const vertices: number[] = [];
+  tileRectangle(vertices, 0, -0.021, 0.70, 0.021);
+  triangle(vertices, [0.70, 0, -0.10], [0.70, 0, 0.10], [1, 0, 0], [0, 1, 0]);
+  return vertices;
 }
 
 export function boardMeshes() {

@@ -1,5 +1,5 @@
 import type { Piece } from './pieces/piece.ts';
-import type { BoardChanges, CastleSide, Color, RuleData, Square, Terrain, TerrainChanges } from './types.ts';
+import type { BoardChanges, CastleSide, Color, LandingRestriction, PieceColor, RuleData, Square, Terrain, TerrainChanges } from './types.ts';
 
 const files = 'abcdefgh';
 export const squares: readonly Square[] = Object.freeze(Array.from({ length: 64 }, (_, index) =>
@@ -102,51 +102,78 @@ export function copyRuleData(data: RuleData): RuleData {
 
 const flatTerrain: TerrainChanges = Object.freeze({});
 
-type Layout = { tiles: readonly Square[]; lookup: ReadonlySet<Square> };
-const standardLayout: Layout = { tiles: squares, lookup: new Set(squares) };
+export type TileProperties = Readonly<{ promotes: Readonly<Record<Color, boolean>> }>;
+type PromotionLines = Readonly<Record<Color, number>>;
+type Layout = {
+  tiles: readonly Square[];
+  properties: ReadonlyMap<Square, TileProperties>;
+  promotionLines: PromotionLines;
+};
 
-function layoutOf(tiles: Square[]): Layout {
-  tiles.sort((a, b) => {
+function layoutOf(tiles: Iterable<Square>, promotionLines: PromotionLines): Layout {
+  const ordered = Array.from(tiles).sort((a, b) => {
     const [fileA, rankA] = squareCoordinates(a);
     const [fileB, rankB] = squareCoordinates(b);
     return rankA - rankB || fileA - fileB;
   });
-  return { tiles: Object.freeze(tiles), lookup: new Set(tiles) };
+  const properties = new Map<Square, TileProperties>();
+  for (const square of ordered) {
+    const [, rank] = squareCoordinates(square);
+    properties.set(square, Object.freeze({ promotes: Object.freeze({
+      white: rank >= promotionLines.white,
+      black: rank <= promotionLines.black,
+    }) }));
+  }
+  return { tiles: Object.freeze(ordered), properties, promotionLines };
 }
+
+const standardLayout = layoutOf(squares, { white: 7, black: 0 });
+
+type MoveHistory = Readonly<{
+  moved: ReadonlySet<string>;
+  takenTurn: ReadonlySet<string>;
+  captured: ReadonlySet<string>;
+}>;
+const emptyHistory: MoveHistory = { moved: new Set(), takenTurn: new Set(), captured: new Set() };
+
+type AnchoredRestriction = LandingRestriction & Readonly<{ pieceId: string; pieceKind: string }>;
+const noRestrictions: readonly AnchoredRestriction[] = Object.freeze([]);
 
 export class Board {
   readonly #cells: ReadonlyMap<Square, Piece>;
   readonly #layout: Layout;
   readonly #locations = new Map<string, Square>();
-  readonly #kings: Readonly<Record<Color, readonly Square[]>>;
-  readonly #movedIds: ReadonlySet<string>;
-  readonly #turnPieceIds: ReadonlySet<string>;
+  readonly #kings: Readonly<Record<PieceColor, readonly Square[]>>;
+  readonly #history: MoveHistory;
   readonly orientation: number;
   readonly terrain: TerrainChanges;
+  readonly #landingRestrictions: readonly AnchoredRestriction[];
+  readonly #wrap: boolean;
 
   private constructor(
     cells: ReadonlyMap<Square, Piece>, layout: Layout, orientation: number, terrain: TerrainChanges,
-    movedIds: ReadonlySet<string>, turnPieceIds: ReadonlySet<string>,
+    history: MoveHistory, restrictions = noRestrictions, wrap = false,
   ) {
     this.#cells = cells;
     this.#layout = layout;
-    this.#movedIds = movedIds;
-    this.#turnPieceIds = turnPieceIds;
+    this.#history = history;
     this.orientation = orientation;
     this.terrain = terrain;
-    const kings: Record<Color, Square[]> = { white: [], black: [] };
+    this.#landingRestrictions = restrictions;
+    this.#wrap = wrap;
+    const kings: Record<PieceColor, Square[]> = { white: [], black: [], yellow: [] };
     for (const [square, piece] of this.entries()) {
       if (this.#locations.has(piece.id)) throw new Error('Duplicate piece ID: ' + piece.id);
       this.#locations.set(piece.id, square);
-      if (piece.kind === 'king') kings[piece.color].push(square);
+      if (piece.isKing) kings[piece.color].push(square);
       if (!Object.isFrozen(piece)) Object.freeze(piece);
     }
-    this.#kings = { white: Object.freeze(kings.white), black: Object.freeze(kings.black) };
+    this.#kings = { white: Object.freeze(kings.white), black: Object.freeze(kings.black), yellow: Object.freeze(kings.yellow) };
     Object.freeze(this);
   }
 
   static empty(): Board {
-    return new Board(new Map(), standardLayout, 0, flatTerrain, new Set(), new Set());
+    return new Board(new Map(), standardLayout, 0, flatTerrain, emptyHistory);
   }
 
   get tiles(): readonly Square[] {
@@ -154,16 +181,82 @@ export class Board {
   }
 
   hasTile(square: Square): boolean {
-    return this.#layout.lookup.has(square);
+    return this.#layout.properties.has(square);
+  }
+
+  tileAt(square: Square): TileProperties | undefined {
+    return this.#layout.properties.get(square);
+  }
+
+  get wraps(): boolean {
+    return this.#wrap;
+  }
+
+  withWrap(wrap = true): Board {
+    return this.#wrap === wrap ? this
+      : new Board(this.#cells, this.#layout, this.orientation, this.terrain, this.#history, this.#landingRestrictions, wrap);
   }
 
   offset(square: Square, fileDelta: number, rankDelta: number): Square | undefined {
     const to = offsetSquare(square, fileDelta, rankDelta);
-    return this.hasTile(to) ? to : undefined;
+    if (this.hasTile(to)) return to;
+    if (!this.#wrap || fileDelta === 0 || !this.hasTile(square)) return undefined;
+    const [file, rank] = squareCoordinates(square);
+    let srcMin = file;
+    while (this.hasTile(squareAt(srcMin - 1, rank))) srcMin--;
+    let srcMax = file;
+    while (this.hasTile(squareAt(srcMax + 1, rank))) srcMax++;
+    if (srcMin === srcMax) return undefined;
+
+    const targetRank = rank + rankDelta;
+    let anchor: number | undefined;
+    if (this.hasTile(squareAt(file, targetRank))) anchor = file;
+    else {
+      for (let candidate = srcMin; candidate <= srcMax; candidate++) {
+        if (this.hasTile(squareAt(candidate, targetRank))) {
+          anchor = candidate;
+          break;
+        }
+      }
+    }
+    if (anchor === undefined) return undefined;
+    let dstMin = anchor;
+    while (this.hasTile(squareAt(dstMin - 1, targetRank))) dstMin--;
+    let dstMax = anchor;
+    while (this.hasTile(squareAt(dstMax + 1, targetRank))) dstMax++;
+    if (dstMin === dstMax) return undefined;
+
+    const destinationHasOriginFile = anchor === file;
+    const min = destinationHasOriginFile ? dstMin : srcMin;
+    const max = destinationHasOriginFile ? dstMax : srcMax;
+    const rawFile = file + fileDelta;
+    // A missing tile is a seam crossing only when the step goes out through the edge it faces.
+    const pastEdge = fileDelta > 0 ? rawFile - max - 1 : rawFile - min;
+    if (fileDelta > 0 ? pastEdge < 0 : pastEdge >= 0) return undefined;
+    const width = dstMax - dstMin + 1;
+    const wrappedFile = dstMin + ((pastEdge % width) + width) % width;
+    const wrapped = squareAt(wrappedFile, targetRank);
+    return wrapped !== square && this.hasTile(wrapped) ? wrapped : undefined;
   }
 
-  reachesFarRank(square: Square, color: Color): boolean {
-    return !this.offset(square, 0, forward(color));
+  areAdjacent(from: Square, to: Square): boolean {
+    if (areAdjacent(from, to)) return true;
+    if (!this.#wrap || from === to) return false;
+    return adjacent.some(([dx, dy]) => this.offset(from, dx, dy) === to);
+  }
+
+  isPromotionTile(square: Square, color: Color): boolean {
+    return this.tileAt(square)?.promotes[color] ?? false;
+  }
+
+  isPromotionLine(square: Square, color: Color): boolean {
+    return this.hasTile(square) && squareCoordinates(square)[1] === this.#layout.promotionLines[color];
+  }
+
+  withExtendedPromotionLine(color: Color): Board {
+    const lines = this.#layout.promotionLines;
+    const layout = layoutOf(this.tiles, { ...lines, [color]: lines[color] - forward(color) });
+    return new Board(this.#cells, layout, this.orientation, this.terrain, this.#history, this.#landingRestrictions, this.#wrap);
   }
 
   *expansionTargets(): IterableIterator<Square> {
@@ -186,7 +279,8 @@ export class Board {
       if (!isSquare(square) || tiles.has(square)) throw new Error('Invalid new tile: ' + square);
       tiles.add(square);
     }
-    return new Board(this.#cells, layoutOf([...tiles]), this.orientation, this.terrain, this.#movedIds, this.#turnPieceIds);
+    const layout = layoutOf(tiles, this.#layout.promotionLines);
+    return new Board(this.#cells, layout, this.orientation, this.terrain, this.#history, this.#landingRestrictions, this.#wrap);
   }
 
   at(square: Square): Piece | null {
@@ -205,19 +299,32 @@ export class Board {
   }
 
   hasMoved(pieceId: string): boolean {
-    return this.#movedIds.has(pieceId);
+    return this.#history.moved.has(pieceId);
   }
 
   hasTakenTurn(pieceId: string): boolean {
-    return this.#turnPieceIds.has(pieceId);
+    return this.#history.takenTurn.has(pieceId);
   }
 
-  kingSquare(color: Color): Square | undefined {
+  hasCaptured(pieceId: string): boolean {
+    return this.#history.captured.has(pieceId);
+  }
+
+  capturesOpponent(changes: BoardChanges, color: PieceColor): boolean {
+    return Object.entries(changes).some(([square, replacement]) => {
+      if (replacement === undefined) return false;
+      const occupant = this.at(square as Square);
+      return occupant && occupant.color !== color && replacement?.id !== occupant.id
+        && !Object.values(changes).some(piece => piece?.id === occupant.id);
+    });
+  }
+
+  kingSquare(color: PieceColor): Square | undefined {
     const kings = this.kingSquares(color);
     return kings.length === 1 ? kings[0] : undefined;
   }
 
-  kingSquares(color: Color): readonly Square[] {
+  kingSquares(color: PieceColor): readonly Square[] {
     return this.#kings[color];
   }
 
@@ -229,9 +336,34 @@ export class Board {
     return this.terrain[square] ?? 'normal';
   }
 
+  get landingRestrictions(): readonly LandingRestriction[] {
+    return this.#landingRestrictions;
+  }
+
+  canStop(color: PieceColor, square: Square): boolean {
+    return !this.#landingRestrictions.some(mark => mark.blocked === color && mark.tiles.includes(square));
+  }
+
+  allowsLandings(changes: BoardChanges): boolean {
+    if (this.#kings.yellow.some(square => changes[square] !== undefined && changes[square] !== this.at(square))) return false;
+    if (!this.#landingRestrictions.length) return true;
+    return Object.entries(changes).every(([square, piece]) =>
+      !piece || this.at(square as Square)?.id === piece.id || this.canStop(piece.color, square as Square));
+  }
+
+  withLandingRestriction(restriction: LandingRestriction): Board {
+    const piece = this.at(restriction.source);
+    if (!piece || !restriction.tiles.every(tile => this.hasTile(tile))) throw new Error('Invalid landing restriction');
+    const previous = this.#landingRestrictions.filter(mark => mark.kind !== restriction.kind || mark.pieceId !== piece.id);
+    const next = Object.freeze([...previous, Object.freeze({
+      ...restriction, pieceId: piece.id, pieceKind: piece.kind, tiles: Object.freeze([...restriction.tiles]),
+    })]);
+    return new Board(this.#cells, this.#layout, this.orientation, this.terrain, this.#history, next, this.#wrap);
+  }
+
   canLand(from: Square, to: Square): boolean {
     if (!this.hasTile(to)) return false;
-    if (this.terrainAt(from) === 'lowered' || this.terrainAt(to) === 'raised') return areAdjacent(from, to);
+    if (this.terrainAt(from) === 'lowered' || this.terrainAt(to) === 'raised') return this.areAdjacent(from, to);
     return true;
   }
 
@@ -253,7 +385,7 @@ export class Board {
     }
     if (!changed) return this;
     const next = Object.keys(terrain).length ? Object.freeze(terrain) : flatTerrain;
-    return new Board(this.#cells, this.#layout, this.orientation, next, this.#movedIds, this.#turnPieceIds);
+    return new Board(this.#cells, this.#layout, this.orientation, next, this.#history, this.#landingRestrictions, this.#wrap);
   }
 
   rotated(clockwiseQuarterTurns: number): Board {
@@ -262,30 +394,46 @@ export class Board {
     const cells = new Map<Square, Piece>();
     for (const [square, piece] of this.#cells) cells.set(rotateSquare(square, turns), piece);
     const layout = this.#layout === standardLayout
-      ? standardLayout : layoutOf(this.tiles.map(square => rotateSquare(square, turns)));
+      ? standardLayout : layoutOf(this.tiles.map(square => rotateSquare(square, turns)), this.#layout.promotionLines);
     const terrain = this.hasTerrain ? Object.freeze(Object.fromEntries(
       Object.entries(this.terrain).map(([square, tile]) => [rotateSquare(square as Square, turns), tile]),
     )) : flatTerrain;
+    const restrictions = this.#landingRestrictions.length ? Object.freeze(this.#landingRestrictions.map(mark => Object.freeze({
+      ...mark, source: rotateSquare(mark.source, turns), tiles: Object.freeze(mark.tiles.map(tile => rotateSquare(tile, turns))),
+    }))) : noRestrictions;
     // The board carries tiles and pieces. Rotation does not use up a piece’s first move.
-    return new Board(cells, layout, normalizeRotation(this.orientation + turns), terrain, this.#movedIds, this.#turnPieceIds);
+    return new Board(cells, layout, normalizeRotation(this.orientation + turns), terrain, this.#history, restrictions, this.#wrap);
   }
 
   withChanges(changes: BoardChanges, turnPieceId?: string): Board {
     const cells = new Map(this.#cells);
-    const movedIds = new Set(this.#movedIds);
+    const moved = new Set(this.#history.moved);
     for (const [key, piece] of Object.entries(changes)) {
       const square = key as Square;
       if (!this.hasTile(square)) throw new Error('Invalid square: ' + square);
       if (piece === undefined) continue;
       if (piece) {
         const previous = this.squareOf(piece.id);
-        if (previous && previous !== square) movedIds.add(piece.id);
+        if (previous && previous !== square) moved.add(piece.id);
         cells.set(square, piece);
       } else cells.delete(square);
     }
-    const turnPieceIds = turnPieceId !== undefined && !this.#turnPieceIds.has(turnPieceId)
-      ? new Set([...this.#turnPieceIds, turnPieceId])
-      : this.#turnPieceIds;
-    return new Board(cells, this.#layout, this.orientation, this.terrain, movedIds, turnPieceIds);
+    let { takenTurn, captured } = this.#history;
+    if (turnPieceId !== undefined) {
+      if (!takenTurn.has(turnPieceId)) takenTurn = new Set([...takenTurn, turnPieceId]);
+      const origin = this.squareOf(turnPieceId);
+      const mover = origin && this.at(origin);
+      if (mover && !captured.has(turnPieceId) && this.capturesOpponent(changes, mover.color)) {
+        moved.add(turnPieceId);
+        captured = new Set([...captured, turnPieceId]);
+      }
+    }
+    const restrictions = this.#landingRestrictions.length ? Object.freeze(this.#landingRestrictions.flatMap(mark => {
+      const piece = cells.get(mark.source);
+      if (piece?.id !== mark.pieceId || piece.kind !== mark.pieceKind) return [];
+      const previous = this.at(mark.source);
+      return [previous?.color === piece.color ? mark : Object.freeze({ ...mark, blocked: opponent(mark.blocked) })];
+    })) : noRestrictions;
+    return new Board(cells, this.#layout, this.orientation, this.terrain, { moved, takenTurn, captured }, restrictions, this.#wrap);
   }
 }

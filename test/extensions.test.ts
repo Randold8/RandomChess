@@ -16,13 +16,13 @@ test('a move reuses the individual piece and changing its type preserves its ID 
   const otherPawn = new Pawn({ id: 'other-pawn', color: 'white' });
 
   const state = createPosition({ ...kings, d7: pawn, e7: otherPawn }, {
-    rules, hands: { white: ['jumper'] },
+    rules, hands: { white: ['bizarreMutation'] },
   });
   assert.equal(pieceAt(state, 'd7'), pawn);
   assert.notEqual(pieceAt(state, 'e7'), pawn);
   assert.deepEqual(pawn.effects[0].data, { marks: ['charged'] });
 
-  const transformed = applyAction(state, { type: 'playCard', card: 'jumper', target: 'd7' });
+  const transformed = applyAction(state, { type: 'playCard', card: 'bizarreMutation', target: 'd7' });
   const jumper = pieceAt(transformed, 'd7');
   assert.ok(jumper instanceof Jumper);
   assert.equal(jumper.id, pawn.id);

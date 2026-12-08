@@ -28,6 +28,8 @@ function floatingGlyph(button: HTMLButtonElement): DragVisual | undefined {
   if (!glyph) return;
   const style = getComputedStyle(glyph);
   const piece = glyph.cloneNode(true) as HTMLElement;
+  const stars = button.querySelector('.stars-effects');
+  if (stars) piece.append(stars.cloneNode(true));
   piece.style.fontSize = style.fontSize;
   piece.style.webkitTextStrokeWidth = style.webkitTextStrokeWidth;
   piece.classList.add('floating-piece');

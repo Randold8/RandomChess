@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  applyAction, checkedKingSquares, createGame, createPosition, gameStatus, isInCheck, legalActions, matriarchyCard,
-  pieceAt, raiseTileCard, standardRules, topsyTurvyEffect,
+  applyAction, checkedKingSquares, chessdleCard, createGame, createPosition, CrownedJumper, gameStatus, holyHellCard, isInCheck, legalActions, matriarchyCard,
+  moveTheGoalpostCard, pieceAt, raiseTileCard, squareAt, standardRules, topsyTurvyEffect,
 } from '../src/engine.ts';
 import type { Action, GameState, Piece, PieceKind, Promotion, Square } from '../src/engine.ts';
 
@@ -32,29 +32,77 @@ test('the standard opening has the expected legal move tree', () => {
   assert.equal(countPositions(state, 3), 8902);
 });
 
-test('a card can play through an otherwise inescapable check and let the enemy capture the last king', () => {
-  let state = move(createGame({ white: [raiseTileCard] }), 'f2', 'f3');
+test('checkmate checks whether any known card in hand escapes check and ends the turn if left exposed', () => {
+  let state = move(createGame({ white: [raiseTileCard], black: [raiseTileCard] }), 'f2', 'f3');
   state = move(state, 'e7', 'e5');
   state = move(state, 'g2', 'g4');
   state = move(state, 'd8', 'h4');
   assert.deepEqual(gameStatus(state), { type: 'playing', inCheck: true });
   assert.ok(legalActions(state).every(action => action.type === 'playCard'));
   assert.throws(() => move(state, 'a2', 'a3'), /Illegal action/);
-  assert.deepEqual(gameStatus({ ...state, hands: { white: [], black: [] } }), { type: 'stalemate' });
-  state = applyAction(state, { type: 'playCard', card: raiseTileCard, target: 'a3' });
-  assert.equal(isInCheck(state, 'white'), true);
-  const won = move(state, 'h4', 'e1');
-  assert.deepEqual(gameStatus(won), { type: 'checkmate', winner: 'black' });
-  assert.deepEqual(legalActions(won), []);
-  assert.throws(() => move(won, 'a2', 'a3'), /Illegal action/);
+
+  const noCards = { ...state, hands: { white: [], black: [raiseTileCard] } };
+  assert.deepEqual(gameStatus(noCards), { type: 'checkmate', winner: 'black' });
+  assert.deepEqual(legalActions(noCards), []);
+  assert.throws(() => applyAction(noCards, { type: 'pass' }), /Illegal action/);
+
+  const uselessCards = { ...state, hands: { white: [holyHellCard, moveTheGoalpostCard], black: [] } };
+  assert.deepEqual(gameStatus(uselessCards), { type: 'checkmate', winner: 'black' });
+  assert.deepEqual(legalActions(uselessCards), []);
+
+  const rescued = applyAction(state, { type: 'playCard', card: raiseTileCard, target: 'f2' });
+  assert.equal(isInCheck(rescued, 'white'), false);
+  assert.deepEqual(gameStatus(rescued), { type: 'playing', inCheck: false });
+
+  const exposed = applyAction(state, { type: 'playCard', card: raiseTileCard, target: 'a3' });
+  assert.equal(isInCheck(exposed, 'white'), true);
+  assert.deepEqual(gameStatus(exposed), { type: 'checkmate', winner: 'black' });
+  assert.deepEqual(legalActions(exposed), []);
+  assert.throws(() => move(exposed, 'h4', 'e1'), /Illegal action/);
 });
 
-test('stalemate still applies when a player with a king has no action', () => {
+test('Chessdle prevents checkmate only when eliminating a staked attacker can save every king', () => {
+  const singleCheck = createPosition({
+    e1: white('king'), d1: white('pawn'), f1: white('pawn'), d2: white('pawn'), e2: white('pawn'),
+    h4: black('queen'), a8: black('king'),
+  }, { turn: 'black', hands: { white: [chessdleCard] } });
+  const checked = move(singleCheck, 'a8', 'b8');
+  assert.deepEqual(gameStatus(checked), { type: 'playing', inCheck: true });
+  const challenged = applyAction(checked, { type: 'playCard', card: chessdleCard, target: 'h4' });
+  assert.equal(gameStatus(challenged).type, 'playing');
+  assert.deepEqual(gameStatus(applyAction(challenged, { type: 'resolveChessdle', won: false })), { type: 'playing', inCheck: false });
+  assert.deepEqual(gameStatus(applyAction(challenged, { type: 'resolveChessdle', won: true })), { type: 'checkmate', winner: 'black' });
+
+  const doubleCheck = createPosition({
+    a1: white('king'), a2: white('pawn'), a3: black('pawn'), b2: white('pawn'), b3: black('pawn'),
+    h1: black('rook'), c2: black('knight'), a8: black('king'), c8: black('king'),
+  }, { turn: 'black', hands: { white: [chessdleCard] } });
+  assert.deepEqual(gameStatus(move(doubleCheck, 'a8', 'b8')), { type: 'checkmate', winner: 'black' });
+});
+
+test('ending a turn with multiple kings exposed checkmates only if one turn can capture every king', () => {
+  const twoRooks = createPosition({
+    a1: white('king'), e1: white('king'), a8: black('rook'), e8: black('rook'), h8: black('king'),
+  }, { hands: { white: [holyHellCard] } });
+  const afterTwoRooks = applyAction(twoRooks, { type: 'playCard', card: holyHellCard });
+  assert.deepEqual(gameStatus(afterTwoRooks), { type: 'playing', inCheck: false });
+
+  const jumperSweep = createPosition({
+    d4: white('king'), f6: white('king'), c3: black('crownedJumper'), a8: black('king'),
+  }, { hands: { white: [holyHellCard] } });
+  const afterSweepExposure = applyAction(jumperSweep, { type: 'playCard', card: holyHellCard });
+  assert.deepEqual(gameStatus(afterSweepExposure), { type: 'checkmate', winner: 'black' });
+});
+
+test('a blocked player with a king must pass and the game continues', () => {
   const blocked = Object.fromEntries(Array.from({ length: 8 }, (_, rank) => [
     ['a' + (rank + 1), black('pawn')], ['b' + (rank + 1), black('pawn')],
   ]).flat());
   const state = createPosition({ ...blocked, a8: black('king'), h1: white('king') }, { turn: 'black' });
-  assert.deepEqual(gameStatus(state), { type: 'stalemate' });
+  assert.deepEqual(gameStatus(state), { type: 'playing', inCheck: false });
+  assert.deepEqual(legalActions(state), [{ type: 'pass' }]);
+  assert.equal(applyAction(state, { type: 'pass' }).turn, 'white');
+  assert.throws(() => applyAction(createGame(), { type: 'pass' }), /Illegal action/);
 });
 
 test('castling moves both pieces and requires at least one safe king throughout', () => {
@@ -88,7 +136,7 @@ test('castling moves both pieces and requires at least one safe king throughout'
 test('en passant is available for one action and requires a safe king', () => {
   const pieces = { e1: white('king'), e5: white('pawn'), a8: black('king'), d7: black('pawn') };
   const state = createPosition({ ...pieces, a2: white('pawn') }, {
-    turn: 'black', hands: { white: ['jumper'] },
+    turn: 'black', hands: { white: ['bizarreMutation'] },
   });
   const offered = move(state, 'd7', 'd5');
   assert.equal(offered.enPassant, 'd6');
@@ -96,7 +144,7 @@ test('en passant is available for one action and requires a safe king', () => {
   assert.equal(pieceAt(captured, 'd5'), null);
   assertPiece(pieceAt(captured, 'd6'), white('pawn'));
 
-  const cardPlayed = applyAction(offered, { type: 'playCard', card: 'jumper', target: 'a2' });
+  const cardPlayed = applyAction(offered, { type: 'playCard', card: 'bizarreMutation', target: 'a2' });
   assert.equal(cardPlayed.enPassant, null);
   assert.throws(() => move(move(cardPlayed, 'a8', 'b8'), 'e5', 'd6'), /Illegal action/);
 
@@ -110,18 +158,19 @@ test('standard promotion requires a piece choice', () => {
   assertPiece(pieceAt(move(state, 'c7', 'c8', 'knight'), 'c8'), white('knight'));
 });
 
-test('the transform card consumes one copy and the whole turn', () => {
-  const state = createGame({ white: ['jumper', 'jumper'] });
-  const card: Action = { type: 'playCard', card: 'jumper', target: 'd2' };
+test('Bizarre Mutation consumes one copy and the whole turn', () => {
+  const state = createGame({ white: ['bizarreMutation', 'bizarreMutation'] });
+  const card: Action = { type: 'playCard', card: 'bizarreMutation', target: 'd2' };
   const next = applyAction(state, card);
   assert.equal(next.turn, 'black');
   assert.equal(next.ply, 1);
-  assert.deepEqual(next.hands.white, ['jumper']);
+  assert.deepEqual(next.hands.white, ['bizarreMutation']);
   assertPiece(pieceAt(next, 'd2'), white('jumper'));
   assertPiece(pieceAt(state, 'd2'), white('pawn'));
-  assert.deepEqual(state.hands.white, ['jumper', 'jumper']);
+  assert.deepEqual(state.hands.white, ['bizarreMutation', 'bizarreMutation']);
   assert.throws(() => applyAction(createGame(), card), /Illegal action/);
-  assert.throws(() => applyAction(state, { ...card, target: 'd7' }), /Illegal action/);
+  assert.throws(() => applyAction(state, { ...card, target: 'e8' }), /Illegal action/);
+  assert.throws(() => createGame({ white: ['jumper'] }), /Unknown card: jumper/);
   assert.throws(() => move(next, 'e2', 'e4'), /Illegal action/);
 });
 
@@ -170,6 +219,63 @@ test('crowning ends the jump chain and allows backward jumps on later turns', ()
   assertPiece(pieceAt(backward, 'f3'), black('crownedJumper'));
 });
 
+test('a crowned jumper slides in every diagonal direction and stops at occupied tiles', () => {
+  const state = createPosition({
+    a2: white('king'), d4: white('crownedJumper'), b2: black('pawn'), f6: white('pawn'), h8: black('king'),
+  });
+  assert.deepEqual(legalActions(state).filter(action => action.type === 'move' && action.from === 'd4').map(action => action.to).sort(),
+    ['a7', 'b6', 'c3', 'c5', 'e3', 'e5', 'f2', 'g1']);
+  assert.throws(() => move(state, 'd4', 'b2'), /Illegal action/);
+  assertPiece(pieceAt(move(state, 'd4', 'g1'), 'g1'), white('crownedJumper'));
+});
+
+test('a crowned jumper can land at different distances and must finish its chosen capture chain', () => {
+  const state = createPosition({
+    a1: white('king'), b2: white('crownedJumper'), d4: black('pawn'), g7: black('pawn'), h7: black('king'),
+  });
+  const jump = (path: Square[]) => applyAction(state, { type: 'jump', from: 'b2', path });
+  const jumper = pieceAt(state, 'b2');
+  assert.ok(jumper instanceof CrownedJumper);
+  for (const landing of ['e5', 'f6'] as const) {
+    assert.deepEqual(jumper.jumpCaptures(state.board, 'b2', [landing]), ['d4']);
+    assert.deepEqual(jumper.jumpCaptures(state.board, 'b2', [landing, 'h8']), ['d4', 'g7']);
+    assert.throws(() => jump([landing]), /Illegal action/);
+    const next = jump([landing, 'h8']);
+    assert.equal(pieceAt(next, 'h8'), jumper);
+    assert.equal(pieceAt(next, 'd4'), null);
+    assert.equal(pieceAt(next, 'g7'), null);
+  }
+  assert.throws(() => jump(['h8']), /Illegal action/);
+  assert.doesNotThrow(() => move(state, 'b2', 'c3'));
+});
+
+test('a crowned jumper can change directions and return to its origin in a capture chain', () => {
+  const state = createPosition({
+    a1: white('king'), d4: white('crownedJumper'), h8: black('king'),
+    e5: black('pawn'), g5: black('pawn'), g3: black('pawn'), e3: black('pawn'),
+  });
+  const next = applyAction(state, { type: 'jump', from: 'd4', path: ['f6', 'h4', 'f2', 'd4'] });
+  const jumper = pieceAt(state, 'd4')!;
+  assert.equal(pieceAt(next, 'd4'), jumper);
+  for (const square of ['e5', 'g5', 'g3', 'e3'] as const) assert.equal(pieceAt(next, square), null);
+  assert.equal(next.board.hasMoved(jumper.id), true);
+  assert.equal(next.board.hasCaptured(jumper.id), true);
+});
+
+test('a crowned jumper gives check only if it can leap the king and land, including beyond the original board', () => {
+  const pieces = { a1: white('king'), f5: white('crownedJumper'), h7: black('king') };
+  const landing = squareAt(8, 7);
+  const beyond = squareAt(9, 8);
+  assert.equal(isInCheck(createPosition(pieces, { extraTiles: [beyond] }), 'black'), false);
+  const extended = createPosition(pieces, { extraTiles: [landing, beyond] });
+  assert.equal(isInCheck(extended, 'black'), true);
+  const captured = applyAction(extended, { type: 'jump', from: 'f5', path: [beyond] });
+  assert.deepEqual(gameStatus(captured), { type: 'checkmate', winner: 'white' });
+  const blocked = createPosition({ ...pieces, [landing]: black('rook') }, { extraTiles: [landing, beyond] });
+  assert.equal(isInCheck(blocked, 'black'), false);
+  assert.throws(() => applyAction(blocked, { type: 'jump', from: 'f5', path: [beyond] }), /Illegal action/);
+});
+
 test('a jumper can give check through a chain when its landing is open', () => {
   const blackKing = black('king');
   const pieces = {
@@ -190,9 +296,9 @@ test('a jump must leave a safe king while a card can leave the last king exposed
   const state = createPosition({
     e1: white('king'), b2: white('pawn'), d3: white('jumper'),
     e4: black('rook'), a8: black('king'),
-  }, { hands: { white: ['jumper'] } });
+  }, { hands: { white: ['bizarreMutation'] } });
   assert.equal(isInCheck(state), true);
-  assert.equal(isInCheck(applyAction(state, { type: 'playCard', card: 'jumper', target: 'b2' }), 'white'), true);
+  assert.equal(isInCheck(applyAction(state, { type: 'playCard', card: 'bizarreMutation', target: 'b2' }), 'white'), true);
   const next = applyAction(state, { type: 'jump', from: 'd3', path: ['f5'] });
   assert.equal(isInCheck(next, 'white'), false);
 
@@ -283,7 +389,8 @@ test('ordinary moves check king safety after scheduled effects resolve', () => {
   assert.equal(isInCheck(move(armed, 'e8', 'f8'), 'black'), false);
   const exposed = applyAction(armed, { type: 'playCard', card: raiseTileCard, target: 'a3' });
   assert.equal(isInCheck(exposed, 'black'), true);
-  assert.deepEqual(gameStatus(move(exposed, 'e1', 'e8')), { type: 'checkmate', winner: 'white' });
+  assert.deepEqual(gameStatus(exposed), { type: 'checkmate', winner: 'white' });
+  assert.deepEqual(legalActions(exposed), []);
 });
 
 test('scheduled effects can eliminate either player or leave both without kings', () => {

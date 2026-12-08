@@ -1,16 +1,17 @@
-import { isSquare, squareAt, squareCoordinates, squareIndex } from '../engine.ts';
-import type { Action, Promotion, Square } from '../engine.ts';
-import { gameCards } from './game.ts';
+import { isSquare, promotionKinds, squareAt, squareCoordinates, squareIndex } from '../engine.ts';
+import type { Action, Card, Movement, Square } from '../engine.ts';
+import { cardsByWireId } from './game.ts';
+import { bargainPieces } from '../rules/types.ts';
 
 export const socketPath = '/play-socket';
-export const socketProtocol = 'random-chess.v1';
+export const socketProtocol = 'random-chess.v18';
 
+// The wire ply is the action sequence, including choices that don't advance the game ply.
 type Turn = Readonly<{ generation: number; ply: number; action: Action }>;
+export type TurnOutcome = 'playing' | 'yellow';
 export type CommandPacket = Turn & { type: 'command' };
-export type AcceptedPacket = Turn & { type: 'accepted'; rolls: readonly number[] };
+export type AcceptedPacket = Turn & { type: 'accepted'; rolls: readonly number[]; drawnCard?: Card; outcome?: TurnOutcome };
 export type TurnPacket = CommandPacket | AcceptedPacket;
-
-const promotions: readonly Promotion[] = ['queen', 'rook', 'bishop', 'knight'];
 
 function invalid(): never {
   throw new Error('Invalid turn packet');
@@ -106,29 +107,84 @@ class PacketReader {
   }
 }
 
+function movementOpcode(action: Movement): number {
+  if (action.type === 'jump') return 3;
+  if (action.step) return 8;
+  return action.promotion ? 2 : 1;
+}
+
+function writeMovement(writer: PacketWriter, action: Movement) {
+  writer.square(action.from);
+  if (action.type === 'jump') {
+    if (!action.path.length) invalid();
+    writer.squares(action.path);
+    return;
+  }
+  writer.square(action.to);
+  if (action.step) {
+    if (action.promotion) invalid();
+    writer.square(action.step);
+  } else if (action.promotion) writer.uint(promotionKinds.indexOf(action.promotion));
+}
+
+function readMovement(reader: PacketReader, opcode: number): Movement {
+  if (opcode !== 1 && opcode !== 2 && opcode !== 3 && opcode !== 8) return invalid();
+  const from = reader.square();
+  if (opcode === 3) {
+    const path = reader.squares();
+    if (!path.length) return invalid();
+    return { type: 'jump', from, path };
+  }
+  const to = reader.square();
+  if (opcode === 8) return { type: 'move', from, to, step: reader.square() };
+  if (opcode === 2) {
+    const promotion = promotionKinds[reader.byte()];
+    if (!promotion) return invalid();
+    return { type: 'move', from, to, promotion };
+  }
+  return { type: 'move', from, to };
+}
+
 export function encodeTurn(packet: TurnPacket): Uint8Array {
   const { action } = packet;
   const writer = new PacketWriter();
-  const opcode = action.type === 'move' ? (action.promotion ? 2 : 1) : action.type === 'jump' ? 3 : 4;
-  writer.bytes.push(opcode | (packet.type === 'accepted' ? 0x80 : 0));
+  let opcode: number;
+  switch (action.type) {
+    case 'move':
+    case 'jump': opcode = movementOpcode(action); break;
+    case 'playCard': opcode = 4; break;
+    case 'pass': opcode = 5; break;
+    case 'promote': opcode = 6; break;
+    case 'resolveChessdle': opcode = 7; break;
+  }
+  const accepted = packet.type === 'accepted';
+  const drawnCard = accepted ? packet.drawnCard : undefined;
+  const outcomeBits = accepted && packet.outcome ? (packet.outcome === 'playing' ? 0x10 : 0x20) : 0;
+  writer.bytes.push(opcode | (accepted ? 0x80 : 0) | (drawnCard !== undefined ? 0x40 : 0) | outcomeBits);
   writer.uint(packet.generation);
   writer.uint(packet.ply);
 
-  if (action.type === 'move') {
-    writer.square(action.from);
-    writer.square(action.to);
-    if (action.promotion) writer.uint(promotions.indexOf(action.promotion));
-  } else if (action.type === 'jump') {
-    writer.square(action.from);
-    if (!action.path.length) invalid();
-    writer.squares(action.path);
-  } else {
-    writer.uint(gameCards.indexOf(action.card));
-    writer.bytes.push(action.target ? 1 : 0);
+  if (action.type === 'move' || action.type === 'jump') {
+    writeMovement(writer, action);
+  } else if (action.type === 'playCard') {
+    writer.uint(cardsByWireId.indexOf(action.card));
+    writer.bytes.push((action.target ? 1 : 0) | (action.move ? 2 : 0) | (action.summon ? 4 : 0));
     if (action.target) writer.square(action.target);
     writer.squares(action.choices ?? []);
+    if (action.move) {
+      writer.bytes.push(movementOpcode(action.move));
+      writeMovement(writer, action.move);
+    }
+    if (action.summon) writer.uint(bargainPieces.indexOf(action.summon));
+  } else if (action.type === 'promote') {
+    writer.square(action.square);
+    writer.uint(promotionKinds.indexOf(action.promotion));
+  } else if (action.type === 'resolveChessdle') {
+    if (!accepted || typeof action.won !== 'boolean') return invalid();
+    writer.bytes.push(action.won ? 1 : 0);
   }
 
+  if (drawnCard !== undefined) writer.uint(cardsByWireId.indexOf(drawnCard));
   if (packet.type === 'accepted' && packet.rolls.length) {
     const data = new DataView(new ArrayBuffer(8));
     for (const value of packet.rolls) {
@@ -144,36 +200,46 @@ export function decodeTurn(bytes: Uint8Array): TurnPacket {
   const reader = new PacketReader(bytes);
   const header = reader.byte();
   const accepted = (header & 0x80) !== 0;
-  const opcode = header & 0x7f;
+  const hasDraw = (header & 0x40) !== 0;
+  const outcomeCode = (header >> 4) & 3;
+  const opcode = header & 0x0f;
+  if (outcomeCode === 3 || ((hasDraw || outcomeCode !== 0) && !accepted)) return invalid();
   const generation = reader.uint();
   const ply = reader.uint();
   let action: Action;
   switch (opcode) {
     case 1:
-      action = { type: 'move', from: reader.square(), to: reader.square() };
+    case 2:
+    case 3:
+    case 8:
+      action = readMovement(reader, opcode);
       break;
-    case 2: {
-      const from = reader.square();
-      const to = reader.square();
-      const promotion = promotions[reader.byte()];
-      if (!promotion) return invalid();
-      action = { type: 'move', from, to, promotion };
-      break;
-    }
-    case 3: {
-      const from = reader.square();
-      const path = reader.squares();
-      if (!path.length) return invalid();
-      action = { type: 'jump', from, path };
-      break;
-    }
     case 4: {
-      const card = gameCards[reader.uint()];
+      const card = cardsByWireId[reader.uint()];
       const flags = reader.byte();
-      if (!card || flags > 1) return invalid();
-      const target = flags === 1 ? reader.square() : undefined;
+      if (!card || flags > 7) return invalid();
+      const target = flags & 1 ? reader.square() : undefined;
       const choices = reader.squares();
-      action = { type: 'playCard', card, ...(target && { target }), ...(choices.length && { choices }) };
+      const move = flags & 2 ? readMovement(reader, reader.byte()) : undefined;
+      const summon = flags & 4 ? bargainPieces[reader.uint()] : undefined;
+      if ((flags & 4) && !summon) return invalid();
+      action = { type: 'playCard', card, ...(target && { target }), ...(choices.length && { choices }), ...(move && { move }), ...(summon && { summon }) };
+      break;
+    }
+    case 5:
+      action = { type: 'pass' };
+      break;
+    case 6: {
+      const square = reader.square();
+      const promotion = promotionKinds[reader.byte()];
+      if (!promotion) return invalid();
+      action = { type: 'promote', square, promotion };
+      break;
+    }
+    case 7: {
+      const won = reader.byte();
+      if (!accepted || won > 1) return invalid();
+      action = { type: 'resolveChessdle', won: won === 1 };
       break;
     }
     default:
@@ -183,7 +249,13 @@ export function decodeTurn(bytes: Uint8Array): TurnPacket {
     if (reader.remaining) return invalid();
     return { type: 'command', generation, ply, action };
   }
-  if (reader.remaining % 8 !== 0) return invalid();
+  const drawnCard = hasDraw ? cardsByWireId[reader.uint()] : undefined;
+  if ((hasDraw && drawnCard === undefined) || reader.remaining % 8 !== 0) return invalid();
   const rolls = Array.from({ length: reader.remaining / 8 }, () => reader.float());
-  return { type: 'accepted', generation, ply, action, rolls };
+  const outcome = outcomeCode === 1 ? 'playing' : outcomeCode === 2 ? 'yellow' : undefined;
+  return {
+    type: 'accepted', generation, ply, action, rolls,
+    ...(drawnCard !== undefined && { drawnCard }),
+    ...(outcome !== undefined && { outcome }),
+  };
 }

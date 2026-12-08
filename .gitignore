@@ -1,2 +1,7 @@
 node_modules/
 .pnpm-store/
+art/blender/*.blend[0-9]
+art/blender/backups/
+art/blender/renders/
+src/models/chess-models.publish-lock
+src/models/chess-models.tmp
