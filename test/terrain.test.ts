@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  applyAction, boardRotationCard, createGame, createPosition, isInCheck, legalActions, lowerTileCard, pieceAt, raiseTileCard,
-  rotateSquare, standardRules,
+  applyAction, boardRotationCard, createGame, createPosition, isInCheck, legalActions, lowerTileCard, lowerTileOnce, pieceAt, raiseTileCard,
+  rotateSquare, squareAt, squareCoordinates, standardRules,
 } from '../src/engine.ts';
 import type { GameState, PieceSetup, Square } from '../src/engine.ts';
+import { boardMeshes, terrainHeight, terrainMeshes } from '../ui/board-meshes.ts';
+import { planTileSlide } from '../ui/board-scene.ts';
 
 const whiteKing = { color: 'white', kind: 'king' } as const;
 const blackKing = { color: 'black', kind: 'king' } as const;
@@ -166,6 +168,13 @@ test('castling requires level squares even when an adjacent climb is otherwise l
   });
   assert.throws(() => move(state, 'e1', 'g1'), /Illegal action/);
   assert.doesNotThrow(() => move(state, 'e1', 'f1'));
+
+  const before = createPosition({ e1: whiteKing, h1: whiteRook, h8: blackKing }, {
+    turn: 'black', hands: { black: [lowerTileCard] }, castling: { white: ['kingSide'] },
+  });
+  const gap = applyAction(before, { type: 'playCard', card: lowerTileCard, target: 'f1', choices: ['f1'] });
+  assert.equal(gap.board.hasTile('f1'), false);
+  assert.ok(!legalActions(gap).some(action => action.type === 'move' && action.from === 'e1' && action.to === 'g1'));
 });
 
 test('terrain is immutable, can change in a card plan, and turns with Three-Ring Circus', () => {
@@ -183,14 +192,14 @@ test('terrain is immutable, can change in a card plan, and turns with Three-Ring
 
   const layout = { d2: 'raised', g5: 'lowered' } as const;
   const initial = createPosition({ ...kings, d2: whitePawn }, { terrain: layout, hands: { white: [boardRotationCard] } });
-  const rotated = applyAction(initial, { type: 'playCard', card: boardRotationCard });
+  const rotated = applyAction(initial, { type: 'playCard', card: boardRotationCard, endRotation: 1 });
   assert.equal(rotated.board.terrainAt(rotateSquare('d2', 1)), 'raised');
   assert.equal(rotated.board.terrainAt(rotateSquare('g5', 1)), 'lowered');
   assert.equal(pieceAt(rotated, rotateSquare('d2', 1)), pieceAt(initial, 'd2'));
   assert.equal(initial.board.terrainAt('d2'), 'raised');
 });
 
-test('elevation cards change one level, carry the piece, and spend one turn', () => {
+test('Lower Tile can lower two tiles or lower the same tile twice in one turn', () => {
   const initial = createPosition({ ...kings, d2: whitePawn }, {
     hands: { white: [raiseTileCard, lowerTileCard], black: [lowerTileCard] },
   });
@@ -204,21 +213,76 @@ test('elevation cards change one level, carry the piece, and spend one turn', ()
   assert.equal(raised.ply, 1);
   assert.deepEqual(raised.hands.white, [lowerTileCard]);
 
-  const leveled = applyAction(raised, { type: 'playCard', card: lowerTileCard, target: 'd2' });
+  const leveled = applyAction(raised, { type: 'playCard', card: lowerTileCard, target: 'd2', choices: ['e4'] });
   assert.equal(leveled.board.terrainAt('d2'), 'normal');
-  const lowered = applyAction(leveled, { type: 'playCard', card: lowerTileCard, target: 'd2' });
-  assert.equal(lowered.board.terrainAt('d2'), 'lowered');
-  assert.equal(pieceAt(lowered, 'd2'), pawn);
+  assert.equal(leveled.board.terrainAt('e4'), 'lowered');
+  const lowered = applyAction(leveled, { type: 'playCard', card: lowerTileCard, target: 'd2', choices: ['d2'] });
+  assert.equal(lowered.board.hasTile('d2'), false);
+  assert.equal(pieceAt(lowered, 'd2'), null);
+  assert.equal(lowered.graveyards.white.pawn, 1);
+  assert.deepEqual(lowered.effectRemovals, [{ effect: lowerTileCard, square: 'd2', piece: pawn }]);
+  assert.equal(lowered.board.terrain.d2, undefined);
 
   const pit = createPosition(kings, { terrain: { d4: 'lowered' }, hands: { white: [raiseTileCard] } });
   const filled = applyAction(pit, { type: 'playCard', card: raiseTileCard, target: 'd4' });
   assert.equal(filled.board.terrainAt('d4'), 'normal');
 });
 
+test('double lowering leaves a hole through the board surface, backing, and floor shadow', () => {
+  function hasSurfaceAt(vertices: readonly number[], square: Square): boolean {
+    const [file, rank] = squareCoordinates(square);
+    const x = file - 3.5;
+    const z = 3.5 - rank;
+    for (let i = 0; i < vertices.length; i += 18) {
+      if (vertices[i + 4] === 0) continue;
+      const xs = [vertices[i], vertices[i + 6], vertices[i + 12]];
+      const zs = [vertices[i + 2], vertices[i + 8], vertices[i + 14]];
+      if (Math.min(...xs) < x && x < Math.max(...xs) && Math.min(...zs) < z && z < Math.max(...zs)) return true;
+    }
+    return false;
+  }
+
+  for (const extraTiles of [[], [squareAt(9, 4)]]) {
+    const before = createPosition(kings, { extraTiles, hands: { white: [lowerTileCard] } });
+    const after = applyAction(before, { type: 'playCard', card: lowerTileCard, target: 'd4', choices: ['d4'] });
+    const shape = terrainMeshes(after.board.tiles, after.board.terrain);
+    const meshes = [shape.rim, shape.trim, shape.walls, shape.tops.normal.light, shape.tops.normal.dark, boardMeshes().perimeterShadow];
+    assert.equal(after.board.hasTerrain, false);
+    assert.ok(meshes.every(mesh => !hasSurfaceAt(mesh, 'd4')));
+    assert.ok(hasSurfaceAt(shape.rim, 'e4'));
+  }
+});
+
+test('Lower Tile previews the first descent and sinks the tile on the second', () => {
+  const start = createPosition({ ...kings, d4: whitePawn }, { hands: { white: [lowerTileCard] } });
+  const preview = lowerTileOnce(start.board, 'd4');
+  const first = planTileSlide(start.board, preview);
+  assert.equal(first.removed.size, 0);
+  assert.equal(first.heightsAt(0).d4, terrainHeight('normal'));
+  assert.equal(first.heightsAt(1).d4, terrainHeight('lowered'));
+  assert.equal(preview.at('d4'), start.board.at('d4'));
+  assert.equal(start.board.terrainAt('d4'), 'normal');
+
+  const same = applyAction(start, { type: 'playCard', card: lowerTileCard, target: 'd4', choices: ['d4'] });
+  const sink = planTileSlide(preview, same.board);
+  assert.deepEqual([...sink.removed], ['d4']);
+  assert.equal(sink.heightsAt(0).d4, first.heightsAt(1).d4);
+  assert.ok(sink.heightsAt(1).d4! < sink.heightsAt(0.5).d4!);
+  assert.equal(same.board.hasTile('d4'), false);
+  assert.equal(same.ply, start.ply + 1);
+
+  const different = applyAction(start, { type: 'playCard', card: lowerTileCard, target: 'd4', choices: ['e4'] });
+  const second = planTileSlide(preview, different.board);
+  assert.equal(second.removed.size, 0);
+  assert.equal(second.heightsAt(0).d4, undefined);
+  assert.equal(second.heightsAt(0).e4, terrainHeight('normal'));
+  assert.equal(second.heightsAt(1).e4, terrainHeight('lowered'));
+});
+
 test('elevation cards respect height limits and can expose or protect a king', () => {
   const pieces = { e1: whiteKing, h8: blackKing, e8: { color: 'black', kind: 'rook' } } as const;
   const hands = { white: [raiseTileCard, lowerTileCard] };
-  const lower = { type: 'playCard', card: lowerTileCard, target: 'e4' } as const;
+  const lower = { type: 'playCard', card: lowerTileCard, target: 'e4', choices: ['a5'] } as const;
   const raise = { type: 'playCard', card: raiseTileCard, target: 'e4' } as const;
   const checked = createPosition(pieces, { hands });
   assert.equal(isInCheck(checked), true);
@@ -227,16 +291,20 @@ test('elevation cards respect height limits and can expose or protect a king', (
   assert.equal(isInCheck(protectedKing), false);
   assert.equal(isInCheck(applyAction(protectedKing, lower), 'white'), true);
   assert.throws(() => applyAction(protectedKing, raise), /Illegal action/);
-  assert.throws(() => applyAction(protectedKing, { ...lower, target: 'd4' }), /Illegal action/);
+  assert.throws(() => applyAction(protectedKing, { ...lower, target: 'd4', choices: ['d4'] }), /Illegal action/);
+  const pitRemoved = applyAction(protectedKing, { ...lower, target: 'd4' });
+  assert.equal(pitRemoved.board.hasTile('d4'), false);
   assert.deepEqual(protectedKing.hands.white, hands.white);
 });
 
-test('an elevation card changes the chosen square before a scheduled rotation', () => {
-  const start = createGame({ white: [boardRotationCard], black: [lowerTileCard] });
-  const firstTurn = applyAction(start, { type: 'playCard', card: boardRotationCard });
+test('an elevation card changes the chosen square before the caster’s end rotation', () => {
+  const start = createGame({ white: [boardRotationCard, lowerTileCard] });
+  const firstTurn = applyAction(start, { type: 'playCard', card: boardRotationCard, endRotation: 1 });
+  const reply = applyAction(firstTurn, { type: 'move', from: 'h7', to: 'f6' });
+  const ready = applyAction(reply, { type: 'rotateBoard', direction: 1 });
   const target = 'd4';
-  const lowered = applyAction(firstTurn, { type: 'playCard', card: lowerTileCard, target });
-  assert.equal(lowered.board.orientation, 2);
+  const lowered = applyAction(ready, { type: 'playCard', card: lowerTileCard, target, choices: ['a4'], endRotation: 1 });
+  assert.equal(lowered.board.orientation, 3);
   assert.equal(firstTurn.board.terrainAt(target), 'normal');
   assert.equal(lowered.board.terrainAt(rotateSquare(target, 1)), 'lowered');
 });

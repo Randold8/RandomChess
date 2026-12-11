@@ -1,5 +1,5 @@
 import { closeOnlineMatch, openOnlineMatch, refreshOnlineControls, showChessdle, showOnlineTurn } from './app.ts';
-import type { Action, Color, PieceColor, Square } from '../src/engine.ts';
+import type { Action, Color, PieceColor, RotationDirection, Square } from '../src/engine.ts';
 import type { ChessdlePattern } from '../src/rules/chessdle.ts';
 import { decodeTurn, encodeTurn, socketPath, socketProtocol } from '../src/multiplayer/packets.ts';
 import type { AcceptedPacket } from '../src/multiplayer/packets.ts';
@@ -129,9 +129,9 @@ function canSubmit() {
   return connected() && room?.phase === 'playing' && !pendingMove && !presentingTurn && !waitingForSync;
 }
 
-function createChessdle(target: Square, pattern: ChessdlePattern) {
+function createChessdle(target: Square, pattern: ChessdlePattern, endRotation?: RotationDirection) {
   if (!canSubmit() || room?.generation == null) return;
-  send({ type: 'chessdleCreate', generation: room.generation, sequence: receivedPly, target, pattern });
+  send({ type: 'chessdleCreate', generation: room.generation, sequence: receivedPly, target, pattern, endRotation });
   pendingMove = true;
 }
 

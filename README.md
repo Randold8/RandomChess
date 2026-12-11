@@ -52,7 +52,7 @@ The board and pieces are rendered in 3D when WebGL is available. Hold the right 
 
 Kings can be captured. A player stays in the game while they have at least one king. Losing the last king is checkmate. An ordinary move or jump must leave at least one of your kings safe after the turn resolves. Castling also requires a safe king at the start and while crossing. Cards can leave all of your kings exposed or remove your last king outright. Taking the opposing last king wins immediately if you still have a king. If no move or card is legal, pass the turn.
 
-Select **Matriarchy** and click one of your queens to turn it into a king on the same square. This uses your turn and preserves the piece’s ID, effects, and move history.
+Select **Matriarchy** and click one of your queens to give her king status. She keeps her queen moves, ID, effects, and move history. Crowning her uses your turn.
 
 - **Prince and Pauper** turns one of your pawns into a king and one of your existing kings into a pawn in the same turn.
 - **Secret Handshake** grants king status to the rook after your next legal castle. The rook keeps its movement and capture rules.
@@ -69,13 +69,17 @@ Select a friendly queen and aim with the cursor. Queen symbols preview the line,
 
 Select **Chessdle** and choose any enemy piece, including a king. Fill five slots with symbols in your color. Each slot can use any of the six standard chess pieces, including repeats.
 
-Your opponent starts the challenge before taking their turn. The two-minute timer starts when they press **Start**, and they have six guesses. Green marks an exact match and yellow marks a symbol that belongs in another slot. In online play, the challenger can watch the submitted guesses and their scores as they come in. The solver can press **Forfeit** at any time before the result. The answer is revealed at the end. The solver can then return to the board immediately, or play resumes automatically after eight seconds. On a loss, the selected piece is destroyed as play resumes.
+Your opponent starts the challenge before taking their turn. The two-minute timer starts when they press **Start**, and they have five guesses. Green marks an exact match and yellow marks a symbol that belongs in another slot. In online play, the challenger can watch the submitted guesses and their scores as they come in. The solver can press **Forfeit** at any time before the result. The answer is revealed at the end. The solver can then return to the board immediately, or play resumes automatically after eight seconds. On a loss, the selected piece is destroyed as play resumes.
 
 ## Graveyards and Actual Zombies
 
 White’s graveyard is below the inspector on the left, and Black’s is below the match panel on the right. Each piece symbol represents a type that side has lost. A circled number shows how many of that type are in the graveyard.
 
 **Actual Zombies** raises one to three pawns from your graveyard. Choose empty tiles on rank 2 for White or rank 7 for Black, then play the card. Raised pieces have a green tint and keep their zombie status through promotion. A zombie dies as soon as it captures, and its graveyard records the piece type it was when it died.
+
+**Grave Robbery** takes one copy of the highest-value piece from your opponent’s graveyard. Choose an empty tile on your back rank to raise it as a zombie of your color. It uses the game’s piece values, with ties between three-point pieces resolved in king, bishop, knight order.
+
+**Three Pawns in a Trenchcoat** combines three of your non-royal pawns. Choose the pawn that will wear the disguise and two friendly pawns adjacent to it. The disguise moves and counts as a king. When a piece captures it, the three original pawns reappear on the nearest open tiles. Any pawn with no available tile goes to the graveyard.
 
 ## Precious Silver, Stars, and Mind Control
 
@@ -85,13 +89,13 @@ White’s graveyard is below the inspector on the left, and Black’s is below t
 
 ## Three-Ring Circus
 
-Select Three-Ring Circus and click Play card. The board turns 90° clockwise at the end of this turn and the next three turns. The board carries every piece, while move directions and promotion ranks stay aligned with the player’s view. For example, a pawn still moves toward the opponent’s side of the screen after the board turns.
+Select **Three-Ring Circus**, click **Play card**, and choose a clockwise or counterclockwise quarter-turn. On your next two turns you choose a quarter-turn before playing and again after choosing your move or card. The board returns to its original orientation after six completed turns, counting the cast. Move directions and promotion ranks stay aligned with the player’s view as tiles and pieces rotate.
 
 Rotating keeps piece IDs, effects, and movement history. Castling becomes available again when the board returns to its starting orientation if the original pieces have kept their rights. A turn that rotates the board clears en passant.
 
 ## Expansion
 
-Select **Expansion** and click a dashed tile preview. Each play adds one normal tile that shares a side with the board, including tiles placed by an earlier Expansion. Adding a tile zooms out only if the board needs more room. Camera movement and board rotation keep the selected zoom. Sliding moves stop at gaps.
+Select **Expansion** and point to or focus a preview to highlight its entire row or column. Click anywhere on the highlighted strip to build it. A partially built edge fills its gaps before growing farther out. Adding tiles zooms out only if the board needs more room. Sliding moves stop at gaps.
 
 ## Promotion and Move the Goalpost
 
@@ -105,17 +109,17 @@ Play **Holy Hell** once to activate it for your side for the rest of the game. E
 
 ## Jail
 
-Select **Jail** and choose a piece of either color. White sends it to **j5** and Black sends it to **−b4**. The card creates the tile on first use, and its destination must be empty. Knights can leap across the void in either direction. Expansion can build a bridge to a jail tile, and Three-Ring Circus rotates it with the rest of the board.
+Select **Jail** and choose a non-royal piece of either color. The card creates the caster’s jail tile on first use. It must be empty. The prisoner cannot move or be captured for the next six completed turns. It returns to its original tile if available, or to the nearest available tile. Three-Ring Circus rotates both the jail and the return location with the board.
 
 ## Raised and lowered tiles
 
-Choose **Raised & lowered** under **Next board**, then click **New game**. Gold tiles are raised platforms and blue-green tiles are lowered pits. In any game, play **Raise Tile** or **Lower Tile** and choose a highlighted square to change its elevation by one level. The tile slides up or down in 3D and carries any piece sitting on it.
+Choose **Raised & lowered** under **Next board**, then click **New game**. Gold tiles are raised platforms and blue-green tiles are lowered pits. **Raise Tile** raises one tile one level. **Lower Tile** lowers a tile one level per selection and gives you two selections. You can select the same tile twice if it still exists after the first selection. Lowering a pit removes the tile and any piece on it.
 
 - A raised tile stops a move that follows a path from regular height. Entering one uses a legal adjacent move and ends the turn. From a raised tile, normal moves can travel across terrain at the same height and can land on ordinary or lowered tiles.
 - Lowered tiles leave paths open. A piece in a lowered tile can only leave with a legal adjacent move. Pieces with distinct move and capture patterns, including pawns and jumpers, cannot capture or give check from below. A jump chain ends if it lands in a lowered tile.
 - A knight can leap past a raised tile. From a lowered tile, it can step or capture one square orthogonally. Castling requires ordinary tiles. Three-Ring Circus turns the terrain and pieces together.
 
-Use `terrain` and `extraTiles` in the options for `createPosition` to set up a custom layout. Card plans can supply `addTiles` and terrain changes alongside piece changes. Within the original 8×8, squares keep their algebraic names. `squareAt(file, rank)` addresses the entire grid using zero-based coordinates, with `a1` at `(0, 0)`. Custom pieces can use `board.offset` to find a playable tile on the current layout.
+Use `terrain` and `extraTiles` in the options for `createPosition` to set up a custom layout. Card plans can supply `addTiles`, `removeTiles`, and terrain changes alongside piece changes. Within the original 8×8, squares keep their algebraic names. `squareAt(file, rank)` addresses the entire grid using zero-based coordinates, with `a1` at `(0, 0)`. Custom pieces can use `board.offset` to find a playable tile on the current layout.
 
 ## Rules engine
 
@@ -155,6 +159,8 @@ The prototype’s staged targeting uses the engine’s legal actions for highlig
 For engine calls, use `target` for a transformation, `target` and `choices: [destination]` for Telekinesis, and `choices` for the pawn squares in Onslaught or the single pawn square in Topsy Turvy. Onslaught accepts either selection order. `legacyCardIds` supplies the six card IDs for starting hands.
 
 ## Extending the rules
+
+- Each piece exposes its material value in pawns as `piece.materialValue`. Set an explicit value with the setup field `materialValueOverride` or create an updated piece with `piece.withMaterialValue(value)`. An explicit value follows the piece through transformations. Calling `withMaterialValue()` restores the current kind’s default.
 
 - Add a subclass of `Piece` and implement `moves` and `attacks`. Movement returns plans containing the action and its square changes. Attacks are queried separately for check and castling. Pass an instance of your class to `createPosition` to try it in a match.
 - Each piece has a match-local `id`. Ordinary moves reuse the instance, and promotion, crowning, and Bizarre Mutation preserve its ID and effects on a new instance. Use `board.squareOf(id)` to follow a piece across turns. `board.hasTakenTurn(id)` records when that piece was chosen for a move or jump. The board rejects duplicate IDs.

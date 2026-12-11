@@ -1,4 +1,4 @@
-import type { Color, GameStatus, Square } from '../engine.ts';
+import type { Color, GameStatus, RotationDirection, Square } from '../engine.ts';
 import type { ChessdlePattern, ChessdleView } from '../rules/chessdle.ts';
 
 export function roomCodeFromHash(hash: string): string | null {
@@ -38,7 +38,7 @@ export type RoomCommand =
   | { type: 'leave' }
   | { type: 'rematch' | 'end'; generation: number }
   | { type: 'sync' }
-  | ({ type: 'chessdleCreate'; target: Square; pattern: ChessdlePattern } & { generation: number; sequence: number })
+  | ({ type: 'chessdleCreate'; target: Square; pattern: ChessdlePattern; endRotation?: RotationDirection } & { generation: number; sequence: number })
   | (ChessdleReply & { generation: number; sequence: number });
 
 export type RoomEvent =

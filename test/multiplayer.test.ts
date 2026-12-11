@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import type { AddressInfo } from 'node:net';
 import { createGameServer } from '../server.mjs';
-import { actualZombiesCard, applyAction, boardRotationCard, chessdleCard, createPosition, gameStatus, holyHellCard, jailCard, mindControlCard, moveTheGoalpostCard, offWithTheirHeadsCard, paintTheRosesCard, pieceAt, preciousSilverCard, publicGameStatus, raiseTileCard, squareAt, starsCard, ultimatumCard, ultimatumSquares } from '../src/engine.ts';
+import { actualZombiesCard, applyAction, boardRotationCard, chessdleCard, createPosition, gameStatus, graveRobberyCard, holyHellCard, jailCard, mindControlCard, moveTheGoalpostCard, offWithTheirHeadsCard, paintTheRosesCard, pieceAt, preciousSilverCard, publicGameStatus, raiseTileCard, squareAt, starsCard, threePawnsInATrenchcoatCard, ultimatumCard, ultimatumSquares } from '../src/engine.ts';
 import type { Action, Square } from '../src/engine.ts';
 import { newMatch, replayTurn } from '../src/multiplayer/game.ts';
 import { decodeTurn, encodeTurn, socketPath, socketProtocol } from '../src/multiplayer/packets.ts';
@@ -42,10 +42,17 @@ test('binary packets keep ordinary moves to five bytes and encode extensions', (
     { type: 'playCard', card: paintTheRosesCard, target: 'd1', choices: ['d2', 'e2'] },
     { type: 'playCard', card: moveTheGoalpostCard },
     { type: 'playCard', card: actualZombiesCard, choices: ['b7', 'd7', 'e7'] },
+    { type: 'playCard', card: threePawnsInATrenchcoatCard, target: 'e2', choices: ['f2', 'd2'] },
+    { type: 'playCard', card: graveRobberyCard, target: 'b8' },
     { type: 'playCard', card: preciousSilverCard, target: 'd4', choices: ['e4'] },
     { type: 'playCard', card: starsCard, target: 'h1', choices: ['g7'] },
     { type: 'move', from: 'h1', to: 'h4', step: 'g4' },
     { type: 'playCard', card: mindControlCard, move: { type: 'move', from: 'h1', to: 'h4', step: 'g4' } },
+    { type: 'rotateBoard', direction: -1 },
+    { type: 'playCard', card: boardRotationCard, endRotation: 1 },
+    { type: 'playCard', card: chessdleCard, target: 'd7', endRotation: -1 },
+    { type: 'move', from: 'h1', to: 'h4', endRotation: -1 },
+    { type: 'pass', endRotation: 1 },
     { type: 'pass' },
   ];
   for (const action of actions) {
@@ -344,6 +351,7 @@ test('a subpath deployment serves its pages and supports a full multiplayer room
   const extension = await viewer.take('accepted', turn => turn.generation === 3);
   const expanded = replayTurn(newMatch(), extension);
   assert.equal(expanded.board.hasTile(squareAt(8, 1)), true);
+  assert.equal(expanded.board.tiles.length, 72);
   black.play(3, 1, { type: 'playCard', card: 'vowOfAbsolution', target: 'c8' });
   const vow = await viewer.take('accepted', turn => turn.generation === 3 && turn.ply === 2);
   assert.equal(pieceAt(replayTurn(expanded, vow), 'c8')?.isKing, true);
@@ -355,6 +363,8 @@ test('a subpath deployment serves its pages and supports a full multiplayer room
     { type: 'playCard', card: jailCard, target: 'a7' },
     { type: 'playCard', card: moveTheGoalpostCard },
     move('h7', 'h6'), move('a2', 'a4'), move('h6', 'h5'), move('a4', 'a5'), move('h5', 'h4'), move('a5', 'a6'),
+    { type: 'playCard', card: 'bizarreMutation', target: 'a7' }, move('b2', 'b3'),
+    move('a7', 'b6'), move('c2', 'c3'),
     { type: 'playCard', card: 'telekinesis', target: 'a6', choices: ['a7'] },
     { type: 'promote', square: 'a7', promotion: 'crownedJumper' }, move('e2', 'e4'),
   ];
@@ -392,10 +402,10 @@ test('a subpath deployment serves its pages and supports a full multiplayer room
   white.send({ type: 'chessdleStart', generation: 3, sequence });
   const started = await viewer.take('chessdle', event => event.view.phase === 'guessing');
   assert.equal('answer' in started.view, false);
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < 5; attempt++) {
     white.send({ type: 'chessdleGuess', generation: 3, sequence, attempt, pattern: ['pawn', 'pawn', 'pawn', 'pawn', 'pawn'] });
     const { view } = await viewer.take('chessdle', event => event.view.rows.length === attempt + 1);
-    if (attempt < 5) {
+    if (attempt < 4) {
       assert.equal('answer' in view, false);
       assert.deepEqual(view.rows[attempt].marks, Array(5).fill('absent'));
       if (attempt === 0) {

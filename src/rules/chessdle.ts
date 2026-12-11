@@ -1,7 +1,7 @@
 export const chessdleCard = 'chessdle';
 export const chessdleSymbols = ['king', 'queen', 'rook', 'bishop', 'knight', 'pawn'] as const;
 export const chessdleSlots = 5;
-export const chessdleAttempts = 6;
+export const chessdleAttempts = 5;
 export const chessdleTimeMs = 120_000;
 export const chessdleRevealMs = 8_000;
 

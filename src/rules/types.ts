@@ -14,10 +14,13 @@ export type BargainPiece = typeof bargainPieces[number];
 export type CastleSide = 'kingSide' | 'queenSide';
 export type Hands = Readonly<Record<Color, readonly Card[]>>;
 export type Graveyards = Readonly<Record<Color, Readonly<Partial<Record<string, number>>>>>;
+export type GraveyardSpend = Readonly<{ color: Color; kind: PieceKind; count: number }>;
 export type CastlingRights = Readonly<Record<Color, readonly CastleSide[]>>;
 
-export type MoveAction = Readonly<{ type: 'move'; from: Square; to: Square; step?: Square; promotion?: Promotion }>;
-export type JumpAction = Readonly<{ type: 'jump'; from: Square; path: readonly Square[] }>;
+export type RotationDirection = -1 | 1;
+type EndRotation = Readonly<{ endRotation?: RotationDirection }>;
+export type MoveAction = Readonly<{ type: 'move'; from: Square; to: Square; step?: Square; promotion?: Promotion }> & EndRotation;
+export type JumpAction = Readonly<{ type: 'jump'; from: Square; path: readonly Square[] }> & EndRotation;
 export type Movement = MoveAction | JumpAction;
 export type CardAction = Readonly<{
   type: 'playCard';
@@ -26,11 +29,14 @@ export type CardAction = Readonly<{
   choices?: readonly (string | number | boolean)[];
   move?: Movement;
   summon?: BargainPiece;
-}>;
-export type PassAction = Readonly<{ type: 'pass' }>;
+}> & EndRotation;
+export type PassAction = Readonly<{ type: 'pass' }> & EndRotation;
 export type PromoteAction = Readonly<{ type: 'promote'; square: Square; promotion: Promotion }>;
 export type ResolveChessdleAction = Readonly<{ type: 'resolveChessdle'; won: boolean }>;
-export type Action = MoveAction | JumpAction | CardAction | PassAction | PromoteAction | ResolveChessdleAction;
+export type StartRotationAction = Readonly<{ type: 'rotateBoard'; direction: RotationDirection }>;
+export type Action = MoveAction | JumpAction | CardAction | PassAction | PromoteAction | ResolveChessdleAction | StartRotationAction;
+
+export const jailedEffect = 'jailed';
 
 export type RuleData = string | number | boolean | null | readonly RuleData[]
   | { readonly [key: string]: RuleData };

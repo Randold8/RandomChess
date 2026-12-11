@@ -4,13 +4,13 @@ import {
   applyAction, boardRotationCard, createPosition, expansionCard, legalActions, pieceAt,
   moveTheGoalpostCard, raiseTileCard, rotateSquare, squareAt, squareCoordinates,
 } from '../src/engine.ts';
-import { terrainMeshes } from '../ui/board-meshes.ts';
+import { expansionBorderMesh, terrainMeshes } from '../ui/board-meshes.ts';
 import { fitTileSize, matchViewportTileSize } from '../ui/board-scene.ts';
 
 const kings = { a1: { color: 'white', kind: 'king' }, g8: { color: 'black', kind: 'king' } } as const;
 const rook = { color: 'white', kind: 'rook' } as const;
 
-test('Expansion places one empty tile along a shared edge and consumes a turn', () => {
+test('Expansion adds a full strip along a shared edge and consumes a turn', () => {
   const state = createPosition({ ...kings, h4: rook }, { hands: { white: [expansionCard], black: [expansionCard] } });
   const targets = legalActions(state).flatMap(action => action.type === 'playCard' ? [action.target] : []);
   assert.equal(targets.length, 32);
@@ -21,7 +21,8 @@ test('Expansion places one empty tile along a shared edge and consumes a turn', 
   }
   const first = squareAt(8, 3);
   const next = applyAction(state, { type: 'playCard', card: expansionCard, target: first });
-  assert.equal(next.board.tiles.length, 65);
+  assert.equal(next.board.tiles.length, 72);
+  assert.ok(Array.from({ length: 8 }, (_, rank) => squareAt(8, rank)).every(tile => next.board.hasTile(tile)));
   assert.equal(next.board.terrainAt(first), 'normal');
   assert.equal(pieceAt(next, first), null);
   assert.equal(state.board.hasTile(first), false);
@@ -29,8 +30,12 @@ test('Expansion places one empty tile along a shared edge and consumes a turn', 
   assert.deepEqual(next.hands.white, []);
   const farther = squareAt(9, 3);
   const extended = applyAction(next, { type: 'playCard', card: expansionCard, target: farther });
+  assert.equal(extended.board.tiles.length, 80);
   const moved = applyAction(extended, { type: 'move', from: 'h4', to: farther });
   assert.equal(pieceAt(moved, farther), pieceAt(state, 'h4'));
+  const south = applyAction(next, { type: 'playCard', card: expansionCard, target: squareAt(8, -1) });
+  assert.equal(south.board.tiles.length, 81);
+  assert.ok(Array.from({ length: 9 }, (_, file) => squareAt(file, -1)).every(tile => south.board.hasTile(tile)));
 });
 
 test('a sliding piece cannot cross a gap between playable tiles', () => {
@@ -45,6 +50,35 @@ test('a sliding piece cannot cross a gap between playable tiles', () => {
   const filled = applyAction(state, placements[0]);
   const replied = applyAction(filled, { type: 'move', from: 'g8', to: 'g7' });
   assert.doesNotThrow(() => applyAction(replied, { type: 'move', from: 'h4', to: farther }));
+});
+
+test('all squares in a partial Expansion column select the same strip and fill just its gaps', () => {
+  const built = squareAt(8, 3);
+  const beyond = squareAt(9, 3);
+  const state = createPosition({ ...kings, [built]: rook }, {
+    extraTiles: [built, beyond], terrain: { [built]: 'raised' }, hands: { white: [expansionCard] },
+  });
+  const row = state.board.expansionRows().find(edge => edge.tiles.includes(built));
+  assert.ok(row);
+  assert.equal(row.horizontal, false);
+  assert.equal(row.tiles.length, 8);
+  assert.equal(row.missing.length, 7);
+  assert.ok(!row.missing.includes(built));
+  const expanded = applyAction(state, { type: 'playCard', card: expansionCard, target: row.missing[0] });
+  for (const target of row.tiles) {
+    const selected = applyAction(state, { type: 'playCard', card: expansionCard, target });
+    assert.deepEqual(selected.board.tiles, expanded.board.tiles);
+    assert.equal(pieceAt(selected, built), pieceAt(state, built));
+    assert.equal(selected.board.terrainAt(built), 'raised');
+  }
+  assert.throws(() => applyAction(state, { type: 'playCard', card: expansionCard, target: beyond }), /Illegal action/);
+});
+
+test('the Expansion preview outline caps only the ends of the strip', () => {
+  const middle = expansionBorderMesh(false, false);
+  assert.equal(middle.length, 72);
+  assert.equal(expansionBorderMesh(true, false).length, middle.length + 36);
+  assert.equal(expansionBorderMesh(false, true).length, middle.length + 36);
 });
 
 test('promotion stays on the back rank and includes tiles beside and beyond it', () => {
@@ -84,7 +118,7 @@ test('Move the Goalpost extends each player’s promotion zone and stays fixed d
   assert.equal(black.board.isPromotionTile('e3', 'black'), false);
   const expanded = applyAction(black, { type: 'playCard', card: expansionCard, target: side });
   assert.equal(expanded.board.isPromotionTile(side, 'white'), true);
-  const rotated = applyAction(expanded, { type: 'playCard', card: boardRotationCard });
+  const rotated = applyAction(expanded, { type: 'playCard', card: boardRotationCard, endRotation: 1 });
   assert.deepEqual(rotated.board.tileAt(rotateSquare(side, 1))?.promotes, { white: false, black: true });
   assert.equal(rotated.board.isPromotionTile('e7', 'white'), true);
   assert.equal(rotated.board.isPromotionTile('e2', 'black'), true);
@@ -96,16 +130,18 @@ test('Three-Ring Circus rotates added tiles, terrain and pieces around the start
   const state = createPosition({ ...kings, [tile]: rook }, {
     extraTiles: [tile], terrain: { [tile]: 'raised' }, hands: { white: [boardRotationCard], black: [expansionCard] },
   });
-  const turned = applyAction(state, { type: 'playCard', card: boardRotationCard });
+  const turned = applyAction(state, { type: 'playCard', card: boardRotationCard, endRotation: 1 });
   const rotated = rotateSquare(tile, 1);
   assert.deepEqual(squareCoordinates(rotated), [3, -1]);
   assert.equal(turned.board.hasTile(tile), false);
   assert.equal(turned.board.terrainAt(rotated), 'raised');
   assert.equal(pieceAt(turned, rotated), pieceAt(state, tile));
-  const extension = squareAt(3, -2);
+  const extension = squareAt(2, -1);
   const extended = applyAction(turned, { type: 'playCard', card: expansionCard, target: extension });
-  assert.equal(extended.board.hasTile(rotateSquare(extension, 1)), true);
-  assert.equal(pieceAt(extended, rotateSquare(tile, 2)), pieceAt(state, tile));
+  assert.equal(extended.board.hasTile(extension), true);
+  assert.equal(extended.board.hasTile(squareAt(3, -2)), false);
+  assert.equal(extended.board.tiles.length, 72);
+  assert.equal(pieceAt(extended, rotated), pieceAt(state, tile));
 });
 
 test('match camera fills wide and narrow stages while keeping square tiles in frame', () => {

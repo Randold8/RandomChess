@@ -1,10 +1,10 @@
 import { isSquare, promotionKinds, squareAt, squareCoordinates, squareIndex } from '../engine.ts';
-import type { Action, Card, Movement, Square } from '../engine.ts';
+import type { Action, Card, Movement, RotationDirection, Square } from '../engine.ts';
 import { cardsByWireId } from './game.ts';
 import { bargainPieces } from '../rules/types.ts';
 
 export const socketPath = '/play-socket';
-export const socketProtocol = 'random-chess.v18';
+export const socketProtocol = 'random-chess.v21';
 
 // The wire ply is the action sequence, including choices that don't advance the game ply.
 type Turn = Readonly<{ generation: number; ply: number; action: Action }>;
@@ -15,6 +15,18 @@ export type TurnPacket = CommandPacket | AcceptedPacket;
 
 function invalid(): never {
   throw new Error('Invalid turn packet');
+}
+
+function rotationByte(direction: RotationDirection): number {
+  if (direction === -1) return 0;
+  if (direction === 1) return 1;
+  return invalid();
+}
+
+function readRotation(reader: PacketReader): RotationDirection {
+  const value = reader.byte();
+  if (value > 1) return invalid();
+  return value === 1 ? 1 : -1;
 }
 
 class PacketWriter {
@@ -156,13 +168,16 @@ export function encodeTurn(packet: TurnPacket): Uint8Array {
     case 'pass': opcode = 5; break;
     case 'promote': opcode = 6; break;
     case 'resolveChessdle': opcode = 7; break;
+    case 'rotateBoard': opcode = 9; break;
   }
   const accepted = packet.type === 'accepted';
   const drawnCard = accepted ? packet.drawnCard : undefined;
   const outcomeBits = accepted && packet.outcome ? (packet.outcome === 'playing' ? 0x10 : 0x20) : 0;
-  writer.bytes.push(opcode | (accepted ? 0x80 : 0) | (drawnCard !== undefined ? 0x40 : 0) | outcomeBits);
+  const endRotation = 'endRotation' in action ? action.endRotation : undefined;
+  writer.bytes.push((endRotation === undefined ? opcode : 10) | (accepted ? 0x80 : 0) | (drawnCard !== undefined ? 0x40 : 0) | outcomeBits);
   writer.uint(packet.generation);
   writer.uint(packet.ply);
+  if (endRotation !== undefined) writer.bytes.push(opcode, rotationByte(endRotation));
 
   if (action.type === 'move' || action.type === 'jump') {
     writeMovement(writer, action);
@@ -172,6 +187,7 @@ export function encodeTurn(packet: TurnPacket): Uint8Array {
     if (action.target) writer.square(action.target);
     writer.squares(action.choices ?? []);
     if (action.move) {
+      if (action.move.endRotation !== undefined) return invalid();
       writer.bytes.push(movementOpcode(action.move));
       writeMovement(writer, action.move);
     }
@@ -182,6 +198,8 @@ export function encodeTurn(packet: TurnPacket): Uint8Array {
   } else if (action.type === 'resolveChessdle') {
     if (!accepted || typeof action.won !== 'boolean') return invalid();
     writer.bytes.push(action.won ? 1 : 0);
+  } else if (action.type === 'rotateBoard') {
+    writer.bytes.push(rotationByte(action.direction));
   }
 
   if (drawnCard !== undefined) writer.uint(cardsByWireId.indexOf(drawnCard));
@@ -202,10 +220,16 @@ export function decodeTurn(bytes: Uint8Array): TurnPacket {
   const accepted = (header & 0x80) !== 0;
   const hasDraw = (header & 0x40) !== 0;
   const outcomeCode = (header >> 4) & 3;
-  const opcode = header & 0x0f;
+  let opcode = header & 0x0f;
   if (outcomeCode === 3 || ((hasDraw || outcomeCode !== 0) && !accepted)) return invalid();
   const generation = reader.uint();
   const ply = reader.uint();
+  let endRotation: RotationDirection | undefined;
+  if (opcode === 10) {
+    opcode = reader.byte();
+    if (opcode === 6 || opcode === 7 || opcode === 9 || opcode === 10) return invalid();
+    endRotation = readRotation(reader);
+  }
   let action: Action;
   switch (opcode) {
     case 1:
@@ -242,9 +266,13 @@ export function decodeTurn(bytes: Uint8Array): TurnPacket {
       action = { type: 'resolveChessdle', won: won === 1 };
       break;
     }
+    case 9:
+      action = { type: 'rotateBoard', direction: readRotation(reader) };
+      break;
     default:
       return invalid();
   }
+  if (endRotation !== undefined) action = { ...action, endRotation } as Action;
   if (!accepted) {
     if (reader.remaining) return invalid();
     return { type: 'command', generation, ply, action };

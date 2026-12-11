@@ -305,10 +305,10 @@ test('Through the Looking-Glass continues wrapping left-to-right relative to the
     hands: { white: [boardRotationCard] },
   });
   // Rotate 90° clockwise: a4 rotates to d8 (file 3, rank 7); horizontal move wraps around rank 8.
-  rotated = applyAction(rotated, { type: 'playCard', card: boardRotationCard });
+  rotated = applyAction(rotated, { type: 'playCard', card: boardRotationCard, endRotation: 1 });
   assert.equal(pieceAt(rotated, 'd8')?.kind, 'rook');
-  // Black moves (triggers 2nd rotation: d8 -> h5, file 7, rank 4).
-  rotated = move(rotated, 'h4', 'h3');
+  rotated = move(rotated, 'h4', 'g3');
+  rotated = applyAction(rotated, { type: 'rotateBoard', direction: 1 });
   assert.equal(pieceAt(rotated, 'h5')?.kind, 'rook');
   // Put a blocker on g5? No, from h5 moving right (+1, 0) wraps directly to a5!
   assert.ok(legalActions(rotated).some(action => action.type === 'move' && action.from === 'h5' && action.to === 'a5'));
@@ -478,7 +478,7 @@ test('Charlie horse! skips pinned knights without rolling RNG and resolves after
 });
 
 test('all five new cards round-trip through binary packets, replay deterministically, and surface UI profiles', () => {
-  assert.equal(gameCards.length, 34);
+  assert.equal(gameCards.length, 36);
   const actions: Action[] = [
     { type: 'playCard', card: ilVaticanoCard, target: 'b4', choices: ['e4'] },
     { type: 'playCard', card: kingMeCard, target: 'c3' },

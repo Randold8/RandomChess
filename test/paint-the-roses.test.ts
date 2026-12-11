@@ -42,7 +42,7 @@ test('paint prevents enemy landings while allowing passage, departure and captur
   assert.deepEqual(marks(captured), []);
 });
 
-test('paint persists through other turns and clears when the queen moves or changes kind', () => {
+test('paint persists through other turns and crowning, and clears when the queen moves', () => {
   const state = createPosition({ ...position, e2: white('pawn') },
     { hands: { white: [...hands.white, matriarchyCard] } });
   const painted = paint(state, 'd4', 'd3', 'd5');
@@ -54,13 +54,13 @@ test('paint persists through other turns and clears when the queen moves or chan
   assert.deepEqual(marks(moved), []);
   assert.equal(pieceAt(moved, 'd5')?.kind, 'queen');
   const transformed = applyAction(reply, { type: 'playCard', card: matriarchyCard, target: 'd4' });
-  assert.deepEqual(marks(transformed), []);
+  assert.deepEqual(marks(transformed), ['d3', 'd5']);
 });
 
 test('rotation carries the marks and a forced relocation clears them even if the queen comes back', () => {
   const state = createPosition(position, { hands: { ...hands, black: [boardRotationCard, jailCard] } });
   const painted = paint(state, 'd4', 'd3', 'd5');
-  const rotated = applyAction(painted, { type: 'playCard', card: boardRotationCard });
+  const rotated = applyAction(painted, { type: 'playCard', card: boardRotationCard, endRotation: 1 });
   assert.deepEqual(marks(rotated), ['d3', 'd5'].map(square => rotateSquare(square as Square, 1)).sort());
   const jailed = applyAction(painted, { type: 'playCard', card: jailCard, target: 'd4' });
   assert.deepEqual(marks(jailed), []);

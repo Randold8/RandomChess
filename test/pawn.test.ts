@@ -30,7 +30,7 @@ test('Telekinesis preserves a pawn’s first double-step and its en passant vuln
   assert.equal(pieceAt(captured, 'd5'), pieceAt(start, 'e4'));
 });
 
-test('a jailed pawn retains its first double-step but needs a playable path', () => {
+test('a jailed pawn cannot double-step out even when it has a playable path', () => {
   const jail = jailSquares.white;
   const start = createPosition({ ...kings, d7: blackPawn }, { hands: { white: [jailCard] } });
   const card = { type: 'playCard', card: jailCard, target: 'd7' } as const;
@@ -45,11 +45,8 @@ test('a jailed pawn retains its first double-step but needs a playable path', ()
     hands: { white: [jailCard] },
   });
   const jailed = applyAction(withPath, card);
-  const doubled = move(jailed, jail, j3);
-  assert.equal(doubled.enPassant, j4);
-  const captured = move(doubled, i3, j4);
-  assert.equal(pieceAt(captured, j3), null);
-  assert.equal(pieceAt(captured, j4), pieceAt(withPath, i3));
+  assert.throws(() => move(jailed, jail, j3), /Illegal action/);
+  assert.equal(pieceAt(jailed, jail)?.isJailed, true);
 });
 
 test('scheduled effects relocate a pawn without taking its turn', () => {
@@ -91,9 +88,10 @@ test('a promotion earned by a push follows the pawn through rotation until it is
   const state = createPosition({ ...kings, b3: whitePawn }, {
     turn: 'black', hands: { white: ['onslaught'], black: [boardRotationCard, raiseTileCard] },
   });
-  const rotated = applyAction(state, { type: 'playCard', card: boardRotationCard });
+  const rotated = applyAction(state, { type: 'playCard', card: boardRotationCard, endRotation: 1 });
   const pushed = applyAction(rotated, { type: 'playCard', card: 'onslaught', choices: ['c7'] });
-  const ready = applyAction(pushed, { type: 'playCard', card: raiseTileCard, target: 'd4' });
+  const swung = applyAction(pushed, { type: 'rotateBoard', direction: 1 });
+  const ready = applyAction(swung, { type: 'playCard', card: raiseTileCard, target: 'd4', endRotation: 1 });
   assert.equal(ready.board.isPromotionTile('f1', 'white'), false);
   const promoted = applyAction(ready, { type: 'promote', square: 'f1', promotion: 'knight' });
   assert.equal(pieceAt(promoted, 'f1')?.id, pieceAt(state, 'b3')?.id);

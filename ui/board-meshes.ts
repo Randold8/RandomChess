@@ -495,34 +495,24 @@ export function tileTopMesh(): number[] {
   return top;
 }
 
-export function tileBorderMesh(dashed = false): number[] {
+export function tileBorderMesh(): number[] {
   const border: number[] = [];
   const edge = 0.475;
   const inside = 0.435;
-  if (dashed) {
-    for (const center of [-0.36, -0.18, 0, 0.18, 0.36]) {
-      const start = center - 0.055;
-      const end = center + 0.055;
-      tileRectangle(border, start, -edge, end, -inside);
-      tileRectangle(border, start, inside, end, edge);
-      tileRectangle(border, -edge, start, -inside, end);
-      tileRectangle(border, inside, start, edge, end);
-    }
-  } else {
-    tileRectangle(border, -edge, -edge, edge, -inside);
-    tileRectangle(border, -edge, inside, edge, edge);
-    tileRectangle(border, -edge, -inside, -inside, inside);
-    tileRectangle(border, inside, -inside, edge, inside);
-  }
+  tileRectangle(border, -edge, -edge, edge, -inside);
+  tileRectangle(border, -edge, inside, edge, edge);
+  tileRectangle(border, -edge, -inside, -inside, inside);
+  tileRectangle(border, inside, -inside, edge, inside);
   return border;
 }
 
-export function tilePlusMesh(): number[] {
-  const plus: number[] = [];
-  tileRectangle(plus, -0.13, -0.028, 0.13, 0.028);
-  tileRectangle(plus, -0.028, -0.13, 0.028, -0.028);
-  tileRectangle(plus, -0.028, 0.028, 0.028, 0.13);
-  return plus;
+export function expansionBorderMesh(start: boolean, end: boolean): number[] {
+  const border: number[] = [];
+  tileRectangle(border, -0.5, -0.5, 0.5, -0.46);
+  tileRectangle(border, -0.5, 0.46, 0.5, 0.5);
+  if (start) tileRectangle(border, -0.5, -0.46, -0.46, 0.46);
+  if (end) tileRectangle(border, 0.46, -0.46, 0.5, 0.46);
+  return border;
 }
 
 export function tileTargetMeshes() {
@@ -565,42 +555,24 @@ export function aimArrowMesh(): number[] {
 }
 
 export function boardMeshes() {
-  const rim: number[] = [];
-  const trim: number[] = [];
-  const light: number[] = [];
-  const dark: number[] = [];
-  const shadow: number[] = [];
-  box(rim, [-4.23,-0.32,-4.23], [4.23,-0.05,4.23]);
-  box(trim, [-4.16,-0.051,-4.16], [4.16,-0.006,4.16]);
-  for (let column = 0; column < 8; column++) {
-    for (let row = 0; row < 8; row++) {
-      const x = column - 4;
-      const z = row - 4;
-      const color = (column + row) % 2 === 0 ? light : dark;
-      const a: Vec3 = [x, 0, z];
-      const b: Vec3 = [x, 0, z + 1];
-      const c: Vec3 = [x + 1, 0, z + 1];
-      const d: Vec3 = [x + 1, 0, z];
-      triangle(color, a, b, c, [0,1,0]);
-      triangle(color, a, c, d, [0,1,0]);
-    }
+  function shadowQuad(x: number, z: number) {
+    const vertices: number[] = [];
+    tileRectangle(vertices, -x, -z, x, z);
+    return vertices;
   }
-  function shadowQuad(vertices: number[], x: number, z: number) {
-    const a: Vec3 = [-x,0,-z];
-    const b: Vec3 = [-x,0,z];
-    const c: Vec3 = [x,0,z];
-    const d: Vec3 = [x,0,-z];
-    triangle(vertices, a, b, c, [0,1,0]);
-    triangle(vertices, a, c, d, [0,1,0]);
-  }
-  const floorShadow: number[] = [];
-  shadowQuad(shadow, 0.58, 0.50);
-  shadowQuad(floorShadow, 4.6, 4.6);
-  const tileFloorShadow: number[] = [];
-  shadowQuad(tileFloorShadow, 0.87, 0.87);
-  const holyHalo: number[] = [];
-  shadowQuad(holyHalo, 1.12, 1.12);
-  return { rim, trim, light, dark, shadow, floorShadow, tileFloorShadow, holyHalo };
+  const perimeterShadow: number[] = [];
+  // Keep the soft shadow outside the board without drawing it under open squares.
+  tileRectangle(perimeterShadow, -4.6, -4.6, -4, 4.6);
+  tileRectangle(perimeterShadow, 4, -4.6, 4.6, 4.6);
+  tileRectangle(perimeterShadow, -4, -4.6, 4, -4);
+  tileRectangle(perimeterShadow, -4, 4, 4, 4.6);
+  return {
+    shadow: shadowQuad(0.58, 0.50),
+    floorShadow: shadowQuad(4.6, 4.6),
+    perimeterShadow,
+    tileFloorShadow: shadowQuad(0.87, 0.87),
+    holyHalo: shadowQuad(1.12, 1.12),
+  };
 }
 
 export function terrainHeight(level: Terrain = 'normal'): number {
@@ -621,20 +593,17 @@ export function terrainMeshes(tiles: readonly Square[], terrain: TerrainChanges,
     lowered: { light: [], dark: [] },
   };
   const moving: { square: Square; light: boolean; vertices: number[] }[] = [];
-  const expanded = tiles.length > 64;
+  const expanded = tiles.some(square => squareIndex(square) < 0);
   const layout = new Set(tiles);
   const heightAt = (square: Square): number => elevations?.[square] ?? terrainHeight(terrain[square]);
   const edgeHeight = -0.05;
+  const baseHeight = -0.27;
 
-  // The rim is open in the middle so the lowered tiles are visible inside the board.
-  if (expanded) {
-    box(rim, [-4,-0.32,-4], [4,-0.27,4]);
-  } else {
-    box(rim, [-4.23,-0.32,-4.23], [4.23,-0.27,4.23]);
-    box(rim, [-4.23,-0.27,-4.23], [-4,-0.05,4.23]);
-    box(rim, [4,-0.27,-4.23], [4.23,-0.05,4.23]);
-    box(rim, [-4,-0.27,-4.23], [4,-0.05,-4]);
-    box(rim, [-4,-0.27,4], [4,-0.05,4.23]);
+  if (!expanded) {
+    box(rim, [-4.23,-0.32,-4.23], [-4,edgeHeight,4.23]);
+    box(rim, [4,-0.32,-4.23], [4.23,edgeHeight,4.23]);
+    box(rim, [-4,-0.32,-4.23], [4,edgeHeight,-4]);
+    box(rim, [-4,-0.32,4], [4,edgeHeight,4.23]);
     box(trim, [-4.16,-0.05,-4.16], [-4,-0.006,4.16]);
     box(trim, [4,-0.05,-4.16], [4.16,-0.006,4.16]);
     box(trim, [-4,-0.05,-4.16], [4,-0.006,-4]);
@@ -651,7 +620,7 @@ export function terrainMeshes(tiles: readonly Square[], terrain: TerrainChanges,
     const height = heightAt(square);
     const x = column - 4;
     const z = row - 4;
-    if (squareIndex(square) < 0) box(rim, [x,-0.32,z], [x + 1,-0.27,z + 1]);
+    box(rim, [x,-0.32,z], [x + 1,baseHeight,z + 1]);
     const light = (column + row) % 2 === 0;
     const animating = elevations?.[square] !== undefined;
     const top = animating ? [] : light ? tops[level].light : tops[level].dark;
@@ -667,7 +636,8 @@ export function terrainMeshes(tiles: readonly Square[], terrain: TerrainChanges,
     for (const [index, [dx, dz, normal]] of sides.entries()) {
       const neighbor = squareAt(column + dx, rank - dz);
       const exposed = !layout.has(neighbor);
-      if (expanded && exposed) {
+      const outsideCore = squareIndex(neighbor) < 0;
+      if (expanded && exposed && outsideCore) {
         const exposedCorner = (step: number) => dx !== 0 && !layout.has(squareAt(column, rank - step))
           && !layout.has(squareAt(column + dx, rank - step));
         const before = exposedCorner(-1);
@@ -682,7 +652,7 @@ export function terrainMeshes(tiles: readonly Square[], terrain: TerrainChanges,
         border(rim, 0.23, -0.32, edgeHeight);
         border(trim, 0.16, edgeHeight, -0.006);
       }
-      const otherHeight = exposed ? edgeHeight : heightAt(neighbor);
+      const otherHeight = exposed ? (outsideCore ? edgeHeight : baseHeight) : heightAt(neighbor);
       if (otherHeight >= height) continue;
       const [start, end] = edges[index];
       const baseStart: Vec3 = [start[0], otherHeight, start[2]];

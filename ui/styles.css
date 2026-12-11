@@ -588,22 +588,27 @@ button:disabled { cursor: default; }
 .has-3d .square { background: transparent; transform: translateY(var(--tile-shift, 0%)); z-index: 1; }
 .has-3d .square[data-terrain="raised"] { z-index: 2; }
 .has-3d .square[data-terrain="lowered"] { z-index: 0; }
-.square.tile-preview { cursor: pointer; }
+.square[data-expansion-edge] { cursor: pointer; }
+.square.tile-preview[data-expansion-edge] .coordinate { display: none; }
 .board-frame:not(.has-3d) .square.tile-preview {
   background: #69836855;
-  border: 1px dashed #365541bf;
-  color: #fffaf1;
 }
-.has-3d .square.tile-preview { color: #243e2c; }
-.board-frame:not(.has-3d) .square.tile-preview:hover { background: #a5b889a6; }
-.board-frame:not(.has-3d) .square.tile-preview::after {
-  content: "+";
+.board-frame:not(.has-3d) .square[data-expansion-edge]:hover { box-shadow: none; }
+.board-frame:not(.has-3d) .square[data-expansion-edge]:focus-visible::before { content: none; }
+.board-frame:not(.has-3d) .square[data-expansion-edge]::after {
+  content: "";
   position: absolute;
-  z-index: 0;
+  inset: 0;
+  border: 0 solid #648361;
   pointer-events: none;
-  font-size: clamp(12px, 3cqw, 22px);
-  font-weight: 700;
 }
+.board-frame:not(.has-3d) .square[data-expansion-direction="row"]::after { border-block-width: 2px; }
+.board-frame:not(.has-3d) .square[data-expansion-direction="row"].expansion-leading::after { border-inline-start-width: 2px; }
+.board-frame:not(.has-3d) .square[data-expansion-direction="row"].expansion-trailing::after { border-inline-end-width: 2px; }
+.board-frame:not(.has-3d) .square[data-expansion-direction="column"]::after { border-inline-width: 2px; }
+.board-frame:not(.has-3d) .square[data-expansion-direction="column"].expansion-leading::after { border-block-start-width: 2px; }
+.board-frame:not(.has-3d) .square[data-expansion-direction="column"].expansion-trailing::after { border-block-end-width: 2px; }
+.board-frame:not(.has-3d) .square.expansion-aim::after { background: #b5ca7a66; border-color: #2a583e; }
 .has-3d .square .piece { opacity: 0; }
 .board-controls {
   position: absolute;
@@ -799,6 +804,7 @@ dialog h2 { font: 600 25px/1.15 "Baskervville", Georgia, serif; }
 .promotion-options { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 17px 0; }
 .promotion-options .button { flex-direction: column; gap: 5px; padding: 8px 4px; font-size: 11px; }
 .promotion-options .piece { font-size: 30px; }
+.circus-rotation-options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 17px; }
 
 .chessdle-heading, .chessdle-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .chessdle-actions { justify-content: flex-end; margin-top: 14px; }

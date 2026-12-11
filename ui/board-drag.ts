@@ -2,7 +2,7 @@ import type { Square } from '../src/engine.ts';
 
 type DragVisual = {
   move(x: number, y: number, target: Square | null): void;
-  settle(x: number, y: number, target: HTMLButtonElement, progress: number): void;
+  settle(x: number, y: number, target: HTMLButtonElement): (progress: number) => void;
   remove(): void;
 };
 type DropPreview = { finish(done: () => void): void; cancel(): void };
@@ -46,10 +46,12 @@ function floatingGlyph(button: HTMLButtonElement): DragVisual | undefined {
       piece.style.left = x + 'px';
       piece.style.top = y + 'px';
     },
-    settle(x, y, target, progress) {
-      const box = target.getBoundingClientRect();
-      piece.style.left = x + (box.left + box.width / 2 - x) * progress + 'px';
-      piece.style.top = y + (box.top + box.height / 2 - y) * progress + 'px';
+    settle(x, y, target) {
+      return progress => {
+        const box = target.getBoundingClientRect();
+        piece.style.left = x + (box.left + box.width / 2 - x) * progress + 'px';
+        piece.style.top = y + (box.top + box.height / 2 - y) * progress + 'px';
+      };
     },
     remove: () => piece.remove(),
   };
@@ -152,12 +154,13 @@ export function connectBoardDrag(board: HTMLElement, hooks: DragHooks): () => vo
     try {
       hooks.drop(target.dataset.square as Square, () => {
         settling = true;
+        const settleAt = visual.settle(clientX, clientY, target);
         const started = performance.now();
         let frame = 0;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const step = (now: number) => {
           const t = Math.min(1, Math.max(0, (now - started) / dropDuration));
-          visual.settle(clientX, clientY, target, 1 - (1 - t) ** 2);
+          settleAt(1 - (1 - t) ** 2);
           frame = t < 1 ? requestAnimationFrame(step) : 0;
         };
         function cancelDrop() {

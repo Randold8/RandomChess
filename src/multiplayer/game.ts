@@ -1,7 +1,7 @@
 import {
-  actualZombiesCard, applyAction, boardRotationCard, charlieHorseCard, chessdleCard, createGame, darkBargainCard, expansionCard, gameStatus, gutsAndGloryCard, holyHellCard, ilVaticanoCard, jailCard, kingMeCard, legacyCardIds,
+  actualZombiesCard, applyAction, boardRotationCard, charlieHorseCard, chessdleCard, createGame, darkBargainCard, expansionCard, gameStatus, graveRobberyCard, gutsAndGloryCard, holyHellCard, ilVaticanoCard, jailCard, kingMeCard, legacyCardIds,
   lowerTileCard, matriarchyCard, mindControlCard, moveTheGoalpostCard, offWithTheirHeadsCard, paintTheRosesCard, piggybackCard, preciousSilverCard, princeAndPauperCard, raiseTileCard,
-  secretHandshakeCard, starsCard, suddenlyBishopCard, throughTheLookingGlassCard, timewayAidCard, ultimatumCard, vowOfAbsolutionCard, withTurnOutcome,
+  secretHandshakeCard, starsCard, suddenlyBishopCard, threePawnsInATrenchcoatCard, throughTheLookingGlassCard, timewayAidCard, ultimatumCard, vowOfAbsolutionCard, withTurnOutcome,
 } from '../engine.ts';
 import type { Card, Color, GameState, TerrainChanges } from '../engine.ts';
 import type { AcceptedPacket } from './packets.ts';
@@ -14,6 +14,7 @@ export const cardsByWireId: readonly (Card | undefined)[] = Object.freeze([
   ultimatumCard, offWithTheirHeadsCard, paintTheRosesCard, undefined, moveTheGoalpostCard, chessdleCard, actualZombiesCard,
   preciousSilverCard, starsCard, mindControlCard, darkBargainCard, piggybackCard, timewayAidCard,
   ilVaticanoCard, kingMeCard, suddenlyBishopCard, throughTheLookingGlassCard, charlieHorseCard,
+  threePawnsInATrenchcoatCard, graveRobberyCard,
 ]);
 export const gameCards: readonly Card[] = Object.freeze(cardsByWireId.filter(card => card !== undefined));
 

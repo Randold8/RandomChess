@@ -113,10 +113,10 @@ distinct strategic directions and collectible thematic packages.
    dry, functional placeholder names.
 
 
-4. CURRENT CARD CATALOG (34 CARDS)
+4. CURRENT CARD CATALOG (36 CARDS)
 ----------------------------------
 Royal & King-Making:
-- Matriarchy: Turn one of your queens into a king.
+- Matriarchy: Grant king status to one of your queens while keeping her queen moves.
 - Prince and Pauper: Swap statuses—turn a friendly pawn into a king and a
   friendly king into a pawn.
 - Secret Handshake: Next time you castle, the castling rook gains king status.
@@ -157,17 +157,23 @@ Intrigue, Musicals, Looking-Glass & Minigames:
 - Stars: Bind a rook to one enemy; it may only capture that target and takes a
   1-tile orthogonal bonus step after quiet moves until the target is gone.
 - Mind Control: Spend your turn making a legal move with an enemy piece.
-- Three-Ring Circus (`boardRotation`): Rotate the board 90° clockwise at the end
-  of 4 consecutive turns.
+- Three-Ring Circus (`boardRotation`): The caster chooses a quarter-turn when
+  casting and at the start and end of their next two turns. Reset after turn six.
 - Dark Bargain: Summon a rook or bishop on your back rank; spawns an uncapturable
   autonomous Yellow King that moves every other turn of yours to constrict/mate.
-- Chessdle: Stake an enemy piece on a timed 6-guess, 5-symbol chess Wordle duel;
+- Chessdle: Stake an enemy piece on a timed 5-guess, 5-symbol chess Wordle duel;
   if the opponent fails or forfeits, the piece is destroyed.
+- Three Pawns in a Trenchcoat: Merge a friendly pawn with two friendly neighbors
+  into a king. On capture, spill the original pawns onto the nearest empty tiles.
+- Grave Robbery: Remove the highest-value enemy graveyard entry and raise one
+  copy as a friendly zombie on an empty back-rank tile.
 
 Board, Terrain & Legacy (early prototypes / utilitarian names):
-- Raise Tile / Lower Tile: Shift a tile's elevation by one step.
-- Expansion: Add a normal tile orthogonally adjacent to the board.
-- Jail: Teleport any piece to an isolated off-board tile (`j5` / `-b4`).
+- Raise Tile: Raise a tile one step.
+- Lower Tile: Choose a tile to lower, twice. Lowering a pit removes it and its occupant.
+- Expansion: Add a full row or column, completing partial edges first.
+- Jail: Hold a non-royal piece for six turns, then return it to its original tile or the
+  nearest available tile.
 - Telekinesis (Legacy): Nudge an enemy pawn 1 empty square orthogonally.
 - Topsy Turvy (Legacy): Flip an unmarked pawn to move diagonally and capture
   straight ahead.

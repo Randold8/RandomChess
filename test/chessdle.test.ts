@@ -38,7 +38,7 @@ test('Chessdle starts its two-minute timer on Start and reveals the answer befor
   assert.equal(round.continue(), false);
 });
 
-test('Chessdle allows a solve on the sixth guess and keeps the round private until the reveal', () => {
+test('Chessdle allows a solve on the fifth guess and keeps the round private until the reveal', () => {
   const results: boolean[] = [];
   const round = new ChessdleRound(answer, () => {}, won => results.push(won));
   try {
@@ -77,22 +77,24 @@ test('a Chessdle forfeit before Start reveals the pattern and resolves as a loss
 });
 
 test('Chessdle pauses a turn and follows the threatened piece through board rotation', () => {
-  const start = createGame({ white: [boardRotationCard], black: [chessdleCard] });
-  const spun = applyAction(start, { type: 'playCard', card: boardRotationCard });
-  const target = rotateSquare('e2', 1);
-  const card = { type: 'playCard', card: chessdleCard, target } as const;
-  assert.throws(() => applyAction(spun, { ...card, target: rotateSquare('e7', 1) }), /Illegal action/);
+  const start = createGame({ white: [boardRotationCard, chessdleCard] });
+  const first = applyAction(start, { type: 'playCard', card: boardRotationCard, endRotation: 1 });
+  const reply = applyAction(first, { type: 'move', from: 'h7', to: 'f6' });
+  const spun = applyAction(reply, { type: 'rotateBoard', direction: -1 });
+  const target = 'e7';
+  const card = { type: 'playCard', card: chessdleCard, target, endRotation: 1 } as const;
+  assert.throws(() => applyAction(spun, { ...card, target: 'e2' }), /Illegal action/);
   const challenged = applyAction(spun, card);
   const current = rotateSquare(target, 1);
-  assert.equal(challenged.chessdle?.targetId, pieceAt(start, 'e2')?.id);
-  assert.equal(challenged.turn, 'white');
+  assert.equal(challenged.chessdle?.targetId, pieceAt(start, 'e7')?.id);
+  assert.equal(challenged.turn, 'black');
   assert.deepEqual(legalActions(challenged), []);
   assert.throws(() => applyAction(challenged, { type: 'pass' }), /Illegal action/);
 
   const won = applyAction(challenged, { type: 'resolveChessdle', won: true });
   assert.equal(won.board, challenged.board);
   assert.equal(won.ply, challenged.ply);
-  assert.equal(won.turn, 'white');
+  assert.equal(won.turn, 'black');
   assert.equal(won.chessdle, null);
   const lost = applyAction(challenged, { type: 'resolveChessdle', won: false });
   assert.equal(pieceAt(lost, current), null);

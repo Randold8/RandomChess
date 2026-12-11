@@ -58,7 +58,7 @@ export function knightRoute(from: Square, to: Square, board?: Board): KnightRout
   }
 }
 
-function knightLastYaw(board: Board, from: Square, to: Square): number | undefined {
+export function knightLastYaw(board: Board, from: Square, to: Square): number | undefined {
   return knightRoute(from, to, board.withWrap())?.lastYaw;
 }
 
@@ -105,7 +105,7 @@ function smooth(value: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function turnToward(from: number, to: number, progress: number): number {
+export function turnToward(from: number, to: number, progress: number): number {
   const delta = Math.atan2(Math.sin(to - from), Math.cos(to - from));
   return from + delta * smooth(progress);
 }

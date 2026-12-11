@@ -74,10 +74,10 @@ test('relocating the queen cancels the strike and removing the nearest enemy exp
 
 test('the marked tiles rotate with Three-Ring Circus and the strike still lands on the marked tile', () => {
   const state = createPosition(position, { hands: { white: [ultimatumCard], black: [boardRotationCard] } });
-  const rotated = applyAction(aim(state), { type: 'playCard', card: boardRotationCard });
+  const rotated = applyAction(aim(state), { type: 'playCard', card: boardRotationCard, endRotation: 1 });
   assert.deepEqual(marks(rotated), (['d5', 'd6', 'd7', 'd8'] as const).map(square => rotateSquare(square, 1)));
   const resolved = move(rotated, 'a8', 'a7');
-  const destination = rotateSquare('d7', 2);
+  const destination = rotateSquare('d7', 1);
   assert.equal(pieceAt(resolved, destination), pieceAt(state, 'd4'));
   assert.equal(resolved.effectRemovals[0].square, destination);
   assert.equal(resolved.effectMoves[0].to, rotateSquare('d7', 1));

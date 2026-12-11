@@ -1,18 +1,20 @@
 import { squareAt, squareCoordinates, squareIndex } from '../src/engine.ts';
-import type { Color, PieceView, Square, Terrain, TerrainChanges } from '../src/engine.ts';
+import type { Color, ExpansionRow, PieceView, Square, Terrain, TerrainChanges } from '../src/engine.ts';
 import {
-  aimArrowMesh, boardMeshes, bubbleSphere, floatingCrownMesh, knightEyeMesh, pieceFragments, pieceMeshes, queenStampMesh, terrainHeight, terrainMeshes,
-  splitPieceHead, tileBorderMesh, tilePlusMesh, tileTargetMeshes, tileTopMesh,
+  aimArrowMesh, boardMeshes, box, bubbleSphere, expansionBorderMesh, floatingCrownMesh, knightEyeMesh, pieceFragments, pieceMeshes, queenStampMesh,
+  splitPieceHead, terrainHeight, terrainMeshes, tileBorderMesh, tileTargetMeshes, tileTopMesh,
 } from './board-meshes.ts';
 import type { TileHeights } from './board-meshes.ts';
 import { fragmentRotation, headPopDuration, headPopTiming, paradoxBlastDuration, simulateCaptureKnockback, simulateHeadRoll, simulateKingShatter } from './king-shatter.ts';
-import { knightMotion, knightMoveDuration, knightYaw } from './knight-motion.ts';
+import { knightMotion, knightMoveDuration, knightYaw, turnToward } from './knight-motion.ts';
 import type { KnightRoute } from './knight-motion.ts';
 import { pawnBubbleSamples } from './pawn-bubbles.ts';
 import type { PawnBubbleSettings } from './pawn-bubbles.ts';
 import { basePieceColors, coatedColor, gameTopsyMaterial, pigmentColor } from './topsy-material.ts';
 import type { Rgb, TopsyMaterial } from './topsy-material.ts';
 import { ultimatumDuration, ultimatumMotion } from './ultimatum-motion.ts';
+import { pawnSpillDuration, pawnSpillPose } from './trenchcoat-motion.ts';
+import type { PawnSpill } from './trenchcoat-motion.ts';
 import { fallingStars, rookSparkles } from './stars-motion.ts';
 import { sampleLeg, sampleLegIntervals, unwrappedLegs } from './wrap-motion.ts';
 import type { TravelLeg, TravelPoint } from './wrap-motion.ts';
@@ -23,13 +25,12 @@ export type DisplayPiece = PieceView & Readonly<{
 }>;
 export type PieceTravel = Readonly<{ path: readonly Square[]; leap: boolean; knight?: KnightRoute; legs?: readonly TravelLeg[] }>;
 type CardAim = Readonly<{ source: Square; dx: number; dz: number; ultimatumRay: readonly Square[] }>;
-export type TileTarget = Readonly<{ square: Square } & (
-  { kind: 'preview' } | { kind: 'move' | 'card'; occupied: boolean }
-)>;
+export type TileTarget = Readonly<{ square: Square; kind: 'move' | 'card'; occupied: boolean }>;
 export type TileHighlight = Readonly<{ selected: boolean; last: boolean; inCheck: boolean }>;
 export type BoardFrame = Readonly<{
   pieces: readonly DisplayPiece[];
   targets?: readonly TileTarget[];
+  expansionRows?: readonly ExpansionRow[];
   highlights?: ReadonlyMap<Square, TileHighlight>;
   ultimatum?: ReadonlySet<Square>;
   paintedRoses?: ReadonlySet<Square>;
@@ -39,9 +40,12 @@ export type BoardFrame = Readonly<{
   view: Color;
 }>;
 type BubbleEmitter = { piece: DisplayPiece; x: number; y: number; z: number };
-type DragModel = { piece: DisplayPiece; x: number; y: number; target: Square | null; landing?: { square: Square; progress: number } };
+type DragModel = {
+  piece: DisplayPiece; x: number; y: number; target: Square | null;
+  landing?: { square: Square; progress: number; yaw?: number };
+};
 type Mesh = { buffer: WebGLBuffer; vertices: number };
-type ElevationFrame = { start: TerrainChanges; heights: TileHeights; progress: number };
+type ElevationFrame = { start: TerrainChanges; heights: TileHeights; removed: ReadonlySet<Square>; progress: number };
 type ShatterFrame = {
   bursts: readonly { finish: Rgb; meshes: readonly Mesh[]; simulation: ReturnType<typeof simulateKingShatter> }[];
   opacity: number;
@@ -75,6 +79,7 @@ const elevation = Math.sqrt(1 - boardHeight * boardHeight);
 const quarterTurn = Math.PI / 2;
 const spinDuration = 1250;
 const slideDuration = 520;
+const removedTileHeight = -1.2;
 export const yellowEntranceDuration = 1600;
 const holyLightDuration = 2000;
 const fragmentHoldDuration = 3000;
@@ -191,6 +196,24 @@ export function fitTileSize(
 
 export function tileScreenShift(level: Terrain): number {
   return -terrainHeight(level) * elevation / boardHeight * 100;
+}
+
+export function planTileSlide(from: Pick<BoardFrame, 'tiles' | 'terrain'>, to: Pick<BoardFrame, 'tiles' | 'terrain'>) {
+  const remaining = new Set(to.tiles);
+  const removed = new Set(from.tiles.filter(square => !remaining.has(square)));
+  const changed = to.tiles.filter(square => from.terrain[square] !== to.terrain[square]);
+  const transitions = [...changed, ...removed].map(square => ({
+    square, from: terrainHeight(from.terrain[square]),
+    to: removed.has(square) ? removedTileHeight : terrainHeight(to.terrain[square]),
+  }));
+  return {
+    removed,
+    heightsAt(progress: number): TileHeights {
+      const heights: Partial<Record<Square, number>> = {};
+      for (const tile of transitions) heights[tile.square] = tile.from + (tile.to - tile.from) * progress;
+      return heights;
+    },
+  };
 }
 
 const vertexSource = `
@@ -435,13 +458,14 @@ export interface BoardScene {
   focusSquare(square: Square | null): void;
   setTopsyMaterial(material: TopsyMaterial): void;
   movePieces(from: BoardFrame, travel: readonly PieceTravel[], done: () => void): void;
+  spillPawns(frame: BoardFrame, spills: readonly PawnSpill[], done: () => void): void;
   revealYellowKings(frame: BoardFrame, squares: ReadonlySet<Square>, done: () => void): void;
   strikeUltimatum(frame: BoardFrame, strike: Readonly<{ from: Square; to: Square; leg?: TravelLeg }>, done: () => void): void;
   spin(from: BoardFrame, clockwiseQuarterTurns: number, done: () => void): void;
   popPieceHead(frame: BoardFrame, victim: DisplayPiece, done: () => void): void;
   shatterKings(frame: BoardFrame, victims: readonly DisplayPiece[], done: () => void): void;
   blastPieces(frame: BoardFrame, victims: readonly DisplayPiece[], center: Square, done: () => void): void;
-  slide(to: BoardFrame, start: TerrainChanges, done: () => void): void;
+  slide(from: BoardFrame, to: BoardFrame, done: () => void): void;
   orbit(deltaX: number, deltaY: number): void;
   zoomByWheel(delta: number, smooth: boolean): void;
   fitAddedTiles(from: BoardFrame, tiles: readonly Square[], smooth: boolean, done: () => void): boolean;
@@ -449,7 +473,7 @@ export interface BoardScene {
   resetCamera(): void;
   cancelAnimation(): void;
   drag(source: Square, clientX: number, clientY: number, target: Square | null): void;
-  settleDrag(clientX: number, clientY: number, target: Square, progress: number): void;
+  settleDrag(clientX: number, clientY: number, target: Square, progress: number, yaw?: number): void;
   endDrag(): void;
 }
 
@@ -513,13 +537,14 @@ function makeScene(
     return { buffer, vertices: values.length / 6 };
   }
   const geometry = boardMeshes();
-  const tiles = { rim: upload(geometry.rim), trim: upload(geometry.trim), light: upload(geometry.light), dark: upload(geometry.dark) };
   const shadow = upload(geometry.shadow);
   const floorShadow = upload(geometry.floorShadow);
+  const perimeterShadow = upload(geometry.perimeterShadow);
   let tileFloorShadow: Mesh | undefined;
+  let sinkingTile: Mesh | undefined;
   let highlightTop: Mesh | undefined;
   let targetMeshes: { dot: Mesh; ring: Mesh; fill: Mesh } | undefined;
-  let previewMeshes: { border: Mesh; plus: Mesh } | undefined;
+  const expansionBorders = new Map<number, Mesh>();
   let tileBorder: Mesh | undefined;
   let queenStamp: Mesh | undefined;
   let aimArrow: Mesh | undefined;
@@ -701,11 +726,11 @@ function makeScene(
     if (victim.topsyTurvy) gl.uniform1f(uniforms.coatedPawn, 0);
   }
 
-  function submitCrown(piece: DisplayPiece, { x, y, z }: PiecePosition, bob: number) {
-    if (!wearsCrown(piece)) return;
+  function submitCrown(piece: DisplayPiece, { x, y, z }: PiecePosition, bob: number, opacity = 1) {
+    if (!wearsCrown(piece) || opacity <= 0) return;
     crownMesh ??= upload(floatingCrownMesh());
     const { height } = pieces.get(piece.kind) ?? pieces.get('pawn')!;
-    submit(crownMesh, pieceColor(piece), x, y + height + 0.05 + bob, z);
+    submit(crownMesh, pieceColor(piece), x, y + height + 0.05 + bob, z, opacity);
   }
 
   function submitStars(piecesOnBoard: readonly DisplayPiece[], positionAt: (square: Square) => PiecePosition, angle: number, seconds: number) {
@@ -796,7 +821,9 @@ function makeScene(
 
   function submitTileHighlights(frame: BoardFrame, heightAt: (square: Square) => number) {
     const highlights = frame.highlights;
-    const hovered = highlights && hoveredSquare && frame.tiles.includes(hoveredSquare) ? hoveredSquare : null;
+    const hover = hoveredSquare;
+    const hovered = highlights && hover && frame.tiles.includes(hover)
+      && !frame.expansionRows?.some(row => row.tiles.includes(hover)) ? hover : null;
     if (!highlights?.size && !hovered && !frame.paintedRoses?.size) return;
 
     highlightTop ??= upload(tileTopMesh());
@@ -847,11 +874,15 @@ function makeScene(
 
   function submitTileMarkers(frame: BoardFrame, heightAt: (square: Square) => number) {
     const targets = frame.targets ?? [];
-    const focus = frame.highlights && focusedSquare &&
-      (frame.tiles.includes(focusedSquare) || targets.some(target => target.square === focusedSquare)) ? focusedSquare : null;
+    const expansionRows = frame.expansionRows ?? [];
+    const focusSquare = focusedSquare;
+    const hoverSquare = hoveredSquare;
+    const focusedRow = focusSquare ? expansionRows.find(row => row.tiles.includes(focusSquare)) : undefined;
+    const hoveredRow = hoverSquare ? expansionRows.find(row => row.tiles.includes(hoverSquare)) : undefined;
+    const focus = frame.highlights && focusedSquare && !focusedRow && frame.tiles.includes(focusedSquare) ? focusedSquare : null;
     const drop = drag?.target;
     const aim = frame.highlights ? cardAim : null;
-    if (!targets.length && !focus && !drop && !frame.ultimatum?.size && !aim) return;
+    if (!targets.length && !expansionRows.length && !focus && !drop && !frame.ultimatum?.size && !aim) return;
 
     gl.depthMask(false);
     gl.uniform1f(uniforms.tileMarker, 1);
@@ -859,26 +890,47 @@ function makeScene(
       queenStamp ??= upload(queenStampMesh());
       if (frame.view === 'black') rotateModel(Math.PI);
       for (const square of new Set([...(frame.ultimatum ?? []), ...(aim?.ultimatumRay ?? [])])) {
+        if (!frame.tiles.includes(square)) continue;
         const [file, rank] = squareCoordinates(square);
         const opacity = frame.ultimatum?.has(square) ? 0.94 : 0.50;
         submit(queenStamp, colors.cardAim, file - 3.5, heightAt(square) + 0.006, 3.5 - rank, opacity);
       }
       rotateModel(0);
     }
+    for (const row of expansionRows) {
+      const active = row === (hoveredRow ?? focusedRow);
+      const ink = active ? (hoveredRow ? colors.cardTarget : colors.focus) : colors.preview;
+      const missing = new Set(row.missing);
+      highlightTop ??= upload(tileTopMesh());
+      rotateModel(row.horizontal ? 0 : -quarterTurn);
+      for (const [index, square] of row.tiles.entries()) {
+        const [file, rank] = squareCoordinates(square);
+        const x = file - 3.5;
+        const z = 3.5 - rank;
+        const y = heightAt(square) + 0.009;
+        const unbuilt = missing.has(square);
+        if (active || unbuilt) {
+          const opacity = active ? (unbuilt ? 0.78 : 0.34) : 0.32;
+          submit(highlightTop, colors.preview, x, y, z, opacity);
+        }
+        const start = index === 0;
+        const end = index === row.tiles.length - 1;
+        const key = Number(start) + 2 * Number(end);
+        let border = expansionBorders.get(key);
+        if (!border) {
+          border = upload(expansionBorderMesh(start, end));
+          expansionBorders.set(key, border);
+        }
+        submit(border, ink, x, y, z, active ? 0.95 : 0.58);
+      }
+    }
+    if (expansionRows.length) rotateModel(0);
     for (const target of targets) {
       const { square } = target;
       const [file, rank] = squareCoordinates(square);
       const x = file - 3.5;
       const y = heightAt(square) + 0.006;
       const z = 3.5 - rank;
-      if (target.kind === 'preview') {
-        highlightTop ??= upload(tileTopMesh());
-        previewMeshes ??= { border: upload(tileBorderMesh(true)), plus: upload(tilePlusMesh()) };
-        submit(highlightTop, colors.preview, x, y, z, square === hoveredSquare ? 0.76 : 0.43);
-        submit(previewMeshes.border, colors.target, x, y, z, 0.66);
-        submit(previewMeshes.plus, colors.target, x, y, z, 0.85);
-        continue;
-      }
       if (!targetMeshes) {
         const { dot, ring, fill } = tileTargetMeshes();
         targetMeshes = { dot: upload(dot), ring: upload(ring), fill: upload(fill) };
@@ -975,7 +1027,9 @@ function makeScene(
     matrix(uniforms.viewRotation, angle);
     rotateModel(0);
     gl.uniform2f(uniforms.clipScale, size * 2 / width, size * 2 / height);
-    const expanded = frame.tiles.length > 64;
+    const coreTiles = frame.tiles.reduce((count, square) => count + (squareIndex(square) >= 0 ? 1 : 0), 0);
+    const completeCore = coreTiles === 64;
+    const expanded = frame.tiles.length > coreTiles;
     const settings = bubbleSettings;
     const bubbleHeight = settings?.rate && frame.pieces.some(piece => piece.topsyTurvy)
       ? 1.1 + settings.riseSpeed * settings.lifetime * 1.12 + 3 * settings.radius + 1.5 * settings.drift
@@ -987,7 +1041,7 @@ function makeScene(
     gl.uniform1f(uniforms.depthScale, depthRadius ? Math.min(0.15, 0.95 / depthRadius) : 0.15);
     gl.depthMask(false);
     gl.uniform1f(uniforms.shadowKind, 2);
-    submit(floorShadow, colors.shadow, 0, -0.40, 0, 0.38);
+    submit(completeCore ? floorShadow : perimeterShadow, colors.shadow, 0, -0.40, 0, 0.38);
     if (expanded) {
       tileFloorShadow ??= upload(geometry.tileFloorShadow);
       gl.uniform1f(uniforms.shadowKind, 3);
@@ -1000,17 +1054,27 @@ function makeScene(
     gl.depthMask(true);
     gl.uniform1f(uniforms.shadowKind, 0);
     const reversed = frame.orientation % 2 === 1;
-    if (expanded || motion || Object.keys(frame.terrain).length) {
-      for (const batch of surface(frame.tiles, frame.terrain, motion)) submit(batch.mesh, reversed ? batch.dark : batch.light);
-    } else {
-      submit(tiles.rim, colors.rim);
-      submit(tiles.trim, colors.trim);
-      submit(tiles.light, reversed ? colors.dark : colors.light);
-      submit(tiles.dark, reversed ? colors.light : colors.dark);
-    }
+    for (const batch of surface(frame.tiles, frame.terrain, motion)) submit(batch.mesh, reversed ? batch.dark : batch.light);
 
     const heightAt = (square: Square) => motion?.heights[square] ?? terrainHeight(frame.terrain[square]);
+    const sinkingOpacity = motion ? 1 - motion.progress ** 2 : 1;
+    if (motion?.removed.size && sinkingOpacity > 0) {
+      if (!sinkingTile) {
+        const vertices: number[] = [];
+        box(vertices, [-0.5, -0.08, -0.5], [0.5, 0, 0.5]);
+        sinkingTile = upload(vertices);
+      }
+      gl.depthMask(sinkingOpacity === 1);
+      for (const square of motion.removed) {
+        const [file, rank] = squareCoordinates(square);
+        const parity = (file + 7 - rank + frame.orientation) % 2;
+        const tint = tileColors[motion.start[square] ?? 'normal'][parity];
+        submit(sinkingTile, tint, file - 3.5, heightAt(square), 3.5 - rank, sinkingOpacity);
+      }
+      gl.depthMask(true);
+    }
     const entranceProgress = (square: Square) => entrance?.squares.has(square) ? entrance.progress : 1;
+    const pieceOpacity = (square: Square) => motion?.removed.has(square) ? sinkingOpacity : entranceProgress(square);
     const entranceDepth = entrance ? pieces.get('king')!.height + 0.06 : 0;
     function positionAt(square: Square): PiecePosition {
       const moving = travel?.get(square);
@@ -1032,13 +1096,14 @@ function makeScene(
     rotateModel(-angle);
     gl.depthMask(false);
     gl.uniform1f(uniforms.shadowKind, 1);
-    const layout = expanded ? new Set(frame.tiles) : null;
+    const layout = expanded || !completeCore ? new Set(frame.tiles) : null;
     gl.uniform4f(uniforms.shadowBounds, -4, -4, 4, 4);
     const shadowCasters = beheading ? [...onBoard, beheading.victim] : onBoard;
     for (const piece of shadowCasters) {
       const { x, z } = positionAt(piece.square);
       const ground = travel?.has(piece.square) ? squareAt(Math.floor(x + 4), 7 - Math.floor(z + 4)) : piece.square;
       if (layout) {
+        if (!layout.has(ground)) continue;
         const [file, rank] = squareCoordinates(ground);
         const baseX = file - 3.5;
         const baseZ = 3.5 - rank;
@@ -1058,7 +1123,7 @@ function makeScene(
 
     const translucent: { piece: DisplayPiece; x: number; y: number; z: number; depth: number; opacity: number }[] = [];
     for (const piece of onBoard) {
-      const opacity = entranceProgress(piece.square);
+      const opacity = pieceOpacity(piece.square);
       if (opacity <= 0) continue;
       const { x, y, z, yaw } = positionAt(piece.square);
       if (opacity < 1 || (piece.topsyTurvy && coatTranslucency > 0)) {
@@ -1110,11 +1175,14 @@ function makeScene(
     const crownBob = motionPreference.matches ? 0 : 0.022 * Math.sin(performance.now() / 900);
     const seconds = performance.now() / 1000;
     rotateModel(0);
-    for (const piece of onBoard) submitCrown(piece, positionAt(piece.square), crownBob);
-    submitStars(onBoard, positionAt, angle, seconds);
+    for (const piece of onBoard) {
+      submitCrown(piece, positionAt(piece.square), crownBob, motion?.removed.has(piece.square) ? sinkingOpacity : 1);
+    }
+    const standing = motion?.removed.size ? onBoard.filter(piece => !motion.removed.has(piece.square)) : onBoard;
+    submitStars(standing, positionAt, angle, seconds);
     if (strikeTrails) for (const trail of strikeTrails) submitStrikeTrail(trail, angle);
     if (bubbleSettings?.rate) {
-      const emitters = onBoard.filter(piece => piece.topsyTurvy).map(piece => ({ piece, ...positionAt(piece.square) }));
+      const emitters = standing.filter(piece => piece.topsyTurvy).map(piece => ({ piece, ...positionAt(piece.square) }));
       submitBubbles(emitters, angle);
     }
     if (knocked && knocked.opacity > 0) {
@@ -1132,14 +1200,16 @@ function makeScene(
       let x = (drag.x - left - width / 2) / size * side;
       let y = 0.15;
       let z = ((drag.y - top - height * centerY) / size + 0.45 * elevation) / boardHeight * side;
+      let yaw = pieceYaw(model, frame.orientation);
       if (drag.landing) {
         const rest = positionAt(drag.landing.square);
         const { progress } = drag.landing;
         x += (rest.x - x) * progress;
         y += (rest.y - y) * progress;
         z += (rest.z - z) * progress;
+        if (drag.landing.yaw !== undefined) yaw = turnToward(yaw, drag.landing.yaw, progress);
       }
-      rotateModel(pieceYaw(model, frame.orientation));
+      rotateModel(yaw);
       gl.clear(gl.DEPTH_BUFFER_BIT);
       if (model.topsyTurvy && coatTranslucency > 0) submitTranslucentPiece(model, x, y, z);
       else submitPiece(model, x, y, z);
@@ -1324,6 +1394,34 @@ function makeScene(
       drag = null;
       animate(yellowEntranceDuration, progress => draw(frame, { entrance: { squares, progress } }), done);
     },
+    spillPawns(frame, spills, done) {
+      drag = null;
+      const destinations = new Set(spills.map(spill => spill.to));
+      const paths = spills.map(({ from, to, delay }) => {
+        const [file, rank] = squareCoordinates(from);
+        const [endFile, endRank] = squareCoordinates(to);
+        return {
+          to, delay, file, rank, endFile, endRank,
+          startHeight: terrainHeight(frame.terrain[from]), endHeight: terrainHeight(frame.terrain[to]),
+        };
+      });
+      const duration = pawnSpillDuration + Math.max(...paths.map(path => path.delay));
+      animate(duration, progress => {
+        const elapsed = progress * duration;
+        const travel = new Map<Square, PiecePosition>();
+        for (const { to, delay, file, rank, endFile, endRank, startHeight, endHeight } of paths) {
+          if (elapsed < delay) continue;
+          const { distance, lift } = pawnSpillPose((elapsed - delay) / pawnSpillDuration);
+          travel.set(to, {
+            x: file + (endFile - file) * distance - 3.5,
+            z: 3.5 - (rank + (endRank - rank) * distance),
+            y: startHeight + (endHeight - startHeight) * distance + lift,
+          });
+        }
+        const pieces = frame.pieces.filter(piece => !destinations.has(piece.square) || travel.has(piece.square));
+        draw({ ...frame, pieces }, { travel });
+      }, done, progress => progress);
+    },
     strikeUltimatum(frame, { from, to, leg }, done) {
       drag = null;
       const queen = frame.pieces.find(piece => piece.square === from);
@@ -1473,17 +1571,13 @@ function makeScene(
         });
       }, done, progress => progress);
     },
-    slide(to, start, done) {
+    slide(from, to, done) {
       drag = null;
-      const squares = new Set([...Object.keys(start), ...Object.keys(to.terrain)] as Square[]);
-      const changed = [...squares].filter(square => start[square] !== to.terrain[square]);
+      const { removed, heightsAt } = planTileSlide(from, to);
+      const pieces = removed.size ? [...to.pieces, ...from.pieces.filter(piece => removed.has(piece.square))] : to.pieces;
+      const frame = { ...to, pieces };
       animate(slideDuration, progress => {
-        const heights: Partial<Record<Square, number>> = {};
-        for (const square of changed) {
-          const from = terrainHeight(start[square]);
-          heights[square] = from + (terrainHeight(to.terrain[square]) - from) * progress;
-        }
-        draw(to, { motion: { start, heights, progress } });
+        draw(frame, { motion: { start: from.terrain, heights: heightsAt(progress), removed, progress } });
       }, done);
     },
     orbit(deltaX, deltaY) {
@@ -1568,9 +1662,9 @@ function makeScene(
       drag = { piece, x: clientX, y: clientY, target };
       redraw();
     },
-    settleDrag(clientX, clientY, target, progress) {
+    settleDrag(clientX, clientY, target, progress, yaw) {
       if (!drag) return;
-      drag = { piece: drag.piece, x: clientX, y: clientY, target: null, landing: { square: target, progress } };
+      drag = { piece: drag.piece, x: clientX, y: clientY, target: null, landing: { square: target, progress, yaw } };
       redraw();
     },
     endDrag() {

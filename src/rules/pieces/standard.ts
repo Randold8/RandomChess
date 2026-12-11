@@ -87,7 +87,7 @@ export class King extends GeometricPiece {
         || (extraEmpty && context.board.at(extraEmpty))) continue;
 
       const castlePath = extraEmpty ? [king, rook, through, destination, extraEmpty] : [king, rook, through, destination];
-      if (castlePath.some(square => context.board.terrainAt(square) !== 'normal')) continue;
+      if (castlePath.some(square => !context.board.hasTile(square) || context.board.terrainAt(square) !== 'normal')) continue;
       const partner = context.board.at(rook);
       if (partner?.kind !== 'rook' || partner.color !== this.color) continue;
       if (!context.hasSafeKing(context.board, this.color)) continue;

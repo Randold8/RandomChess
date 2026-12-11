@@ -34,7 +34,7 @@ export function timewayDeadline(effects: readonly ScheduledEffect[], queenId: st
 function paradox(board: Board, owner: Color) {
   const windows = new Map<Square, Square[]>();
   for (const [square, piece] of board.entries()) {
-    if (piece.color !== owner) continue;
+    if (piece.color !== owner || piece.isJailed) continue;
     const [file, rank] = squareCoordinates(square);
     for (let y = -1; y <= 1; y++) {
       for (let x = -1; x <= 1; x++) {
@@ -65,7 +65,7 @@ export const returnFutureQueen: ScheduledEffectRule = (effect, board) => {
   const { queenId, owner } = effect.data as Loan;
   const square = board.squareOf(queenId);
   const queen = square && board.at(square);
-  if (square && queen && queen.kind === 'queen' && queen.color === owner
+  if (square && queen && !queen.isJailed && queen.kind === 'queen' && queen.color === owner
     && (!queen.isKing || board.kingSquares(owner).length > 1)) {
     return { changes: { [square]: null }, returnPiece: true };
   }

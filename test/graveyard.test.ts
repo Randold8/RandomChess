@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  actualZombiesCard, applyAction, chessdleCard, createPosition, legalActions, pieceAt, squareAt, standardRules, ultimatumCard,
+  actualZombiesCard, applyAction, chessdleCard, createPosition, graveRobberyCard, graveRobberyPiece, legalActions, pieceAt, squareAt, standardRules, ultimatumCard,
 } from '../src/engine.ts';
 import type { GameState, Square } from '../src/engine.ts';
+import { replayTurn } from '../src/multiplayer/game.ts';
 
 const kings = { a1: { color: 'white', kind: 'king' }, h8: { color: 'black', kind: 'king' } } as const;
 const whitePawn = { color: 'white', kind: 'pawn' } as const;
@@ -104,4 +105,49 @@ test('graveyards count Chessdle losses and both pieces when a zombie queen strik
   assert.equal(pieceAt(struck, 'd4'), null);
   assert.equal(struck.graveyards.white.queen, 1);
   assert.equal(struck.graveyards.black.pawn, 1);
+});
+
+test('Grave Robbery takes one highest-value enemy entry and raises a friendly zombie on the back rank', () => {
+  const rules = standardRules.with({ cards: { bury: {
+    *plans() { yield { changes: { b6: null, e6: null, f6: null, g6: null } }; },
+  } } });
+  const extension = squareAt(8, 0);
+  const start = createPosition({
+    ...kings, b6: { color: 'black', kind: 'queen' }, e6: { color: 'black', kind: 'rook' },
+    f6: { color: 'black', kind: 'queen' }, g6: { color: 'white', kind: 'queen' }, e5: blackPawn,
+  }, { rules, turn: 'black', extraTiles: [extension], hands: { black: ['bury'], white: [graveRobberyCard] } });
+  const buried = applyAction(start, { type: 'playCard', card: 'bury' });
+  const card = { type: 'playCard', card: graveRobberyCard } as const;
+  assert.equal(graveRobberyPiece(buried), 'queen');
+  assert.throws(() => applyAction(buried, { ...card, target: 'e2' }), /Illegal action/);
+  assert.throws(() => applyAction(buried, { ...card, target: 'a1' }), /Illegal action/);
+  assert.ok(legalActions(buried).some(action => action.type === 'playCard' && action.card === graveRobberyCard && action.target === extension));
+  const raised = applyAction(buried, { ...card, target: 'e1' });
+  const spectator = { ...buried, hands: { white: [], black: [] } };
+  const replayed = replayTurn(spectator, {
+    type: 'accepted', generation: 1, ply: buried.sequence + 1, action: { ...card, target: 'e1' }, rolls: [],
+  }, { color: null, drawEvery: 1 });
+  assert.deepEqual(replayed.graveyards, raised.graveyards);
+  assert.deepEqual(pieceAt(replayed, 'e1'), pieceAt(raised, 'e1'));
+  assert.equal(raised.graveyards.black.queen, 1);
+  assert.equal(raised.graveyards.black.rook, 1);
+  assert.equal(raised.graveyards.white.queen, 1);
+  assert.equal(buried.graveyards.black.queen, 2);
+  assert.deepEqual(raised.hands.white, []);
+  const queen = pieceAt(raised, 'e1')!;
+  assert.equal(queen.kind, 'queen');
+  assert.equal(queen.color, 'white');
+  assert.equal(queen.isZombie, true);
+
+  const captured = move(move(raised, 'h8', 'h7'), 'e1', 'e5');
+  assert.equal(pieceAt(captured, 'e5'), null);
+  assert.equal(captured.graveyards.white.queen, 2);
+  assert.equal(captured.graveyards.black.pawn, 1);
+});
+
+test('Grave Robbery uses a fixed tie order and requires an enemy graveyard entry', () => {
+  assert.equal(graveRobberyPiece({ turn: 'black', graveyards: { white: { knight: 1, bishop: 1, king: 1 }, black: { queen: 1 } } }), 'king');
+  assert.equal(graveRobberyPiece({ turn: 'black', graveyards: { white: { knight: 1, bishop: 1 }, black: {} } }), 'bishop');
+  const state = createPosition(kings, { hands: { white: [graveRobberyCard] } });
+  assert.equal(legalActions(state).some(action => action.type === 'playCard'), false);
 });

@@ -35,6 +35,28 @@ test('the pawn diagram shows a double-step only while the pawn has an open two-t
   assert.ok(profile(moved, 'd3').statuses.includes('Double-step unavailable after the first move.'));
 });
 
+test('the piece profile reports the current material value in pawn units', () => {
+  const state = createPosition({ ...kings, d2: pawn, d4: { kind: 'queen', color: 'white', materialValueOverride: 10.5 } });
+  assert.equal(profile(state, 'd2').materialValue, 1);
+  assert.equal(profile(state, 'h1').materialValue, 3);
+  assert.equal(profile(state, 'd4').materialValue, 10.5);
+
+  const queen = pieceAt(state, 'd4')!;
+  const loweredValue = queen.withMaterialValue(0).withColor('black').withKingStatus().withEffects([]);
+  assert.equal(loweredValue.materialValue, 0);
+  assert.equal(loweredValue.id, queen.id);
+  assert.equal(loweredValue.withMaterialValue().materialValue, 9);
+  assert.equal(queen.materialValue, 10.5);
+});
+
+test('promotion adopts the new kind’s default and keeps an explicit value override', () => {
+  for (const materialValueOverride of [undefined, 2.5]) {
+    const state = createPosition({ ...kings, e7: { ...pawn, materialValueOverride } });
+    const promoted = applyAction(state, { type: 'move', from: 'e7', to: 'e8', promotion: 'queen' });
+    assert.equal(profile(promoted, 'e8').materialValue, materialValueOverride ?? 9);
+  }
+});
+
 test('the diagrams reflect altered move and capture rules', () => {
   const state = createPosition({
     ...kings,

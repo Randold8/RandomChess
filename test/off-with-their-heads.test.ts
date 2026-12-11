@@ -50,11 +50,11 @@ test('threats respect blockers, elevation, and effects that change or prevent ca
 
 test('the removal square follows Three-Ring Circus while the victim keeps its identity', () => {
   const state = createPosition(position, { hands: { ...hands, black: [boardRotationCard] }, turn: 'black' });
-  const spinning = applyAction(state, { type: 'playCard', card: boardRotationCard });
+  const spinning = applyAction(state, { type: 'playCard', card: boardRotationCard, endRotation: 1 });
   const attacker = rotateSquare('d7', 1);
   const removed = cast(spinning, attacker);
   assert.deepEqual(removed.effectRemovals, [{
-    effect: offWithTheirHeadsCard, square: rotateSquare(attacker, 1), piece: pieceAt(spinning, attacker),
+    effect: offWithTheirHeadsCard, square: attacker, piece: pieceAt(spinning, attacker),
   }]);
 });
 

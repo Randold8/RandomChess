@@ -161,7 +161,7 @@ export function createChessdleDialog(dialog: HTMLDialogElement) {
       return row;
     }));
     if (view.phase === 'ready') {
-      description.textContent = watching ? 'Waiting for your opponent.' : "You've been challenged to a game of Chessdle...";
+      description.textContent = watching ? 'Waiting for your opponent.' : 'Solve the pattern in ' + chessdleAttempts + ' guesses.';
       primary.textContent = 'Start';
     } else if (view.phase === 'guessing') {
       description.textContent = '';

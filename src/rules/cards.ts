@@ -1,8 +1,9 @@
-import { adjacent, forward, opponent, orthogonals, rotateSquare, squareAt, squareCoordinates } from './board.ts';
+import { adjacent, forward, isSquare, opponent, orthogonals, rotateSquare, squareAt, squareCoordinates } from './board.ts';
 import type { Board } from './board.ts';
 import { chessdleCard } from './chessdle.ts';
 import { CrownedJumper, Jumper } from './pieces/jumper.ts';
 import { Pawn, promotePawn } from './pieces/pawn.ts';
+import { createPiece, pieceMaterialValues } from './pieces/index.ts';
 import type { PawnPattern } from './pieces/pawn.ts';
 import type { Piece, PieceState } from './pieces/piece.ts';
 import { King, Knight, Bishop, Rook } from './pieces/standard.ts';
@@ -10,8 +11,9 @@ import { Rules } from './rules.ts';
 import type { CardDefinition, CardPlan, PieceEffectRule, PlayerEffectRule, ScheduledEffectRule } from './rules.ts';
 import type { GameState } from './match.ts';
 import type { BoardChanges, Color, PieceContext, PieceEffect, PieceKind, PiecePlan, ScheduledEffect, Square, Terrain } from './types.ts';
-import { bargainPieces } from './types.ts';
+import { bargainPieces, jailedEffect } from './types.ts';
 import { returnFutureQueen, timewayAid, timewayAidCard } from './timeway.ts';
+import { threePawnsInATrenchcoat, threePawnsInATrenchcoatCard } from './trenchcoat.ts';
 
 export const legacyCardIds = Object.freeze([
   'onslaught', 'polymorph', 'bizarreMutation', 'draught', 'telekinesis', 'topsyTurvy',
@@ -34,6 +36,7 @@ export const ultimatumCard = 'ultimatum';
 export const offWithTheirHeadsCard = 'offWithTheirHeads';
 export const paintTheRosesCard = 'paintTheRoses';
 export const actualZombiesCard = 'actualZombies';
+export const graveRobberyCard = 'graveRobbery';
 export const preciousSilverCard = 'preciousSilver';
 export const starsCard = 'stars';
 export const mindControlCard = 'mindControl';
@@ -50,17 +53,14 @@ type PieceClass = new (state: PieceState) => Piece;
 class TransformCard implements CardDefinition {
   readonly #kinds: readonly PieceKind[];
   readonly #replacement: PieceClass;
-  readonly #ownOnly: boolean;
-
-  constructor(kinds: readonly PieceKind[], replacement: PieceClass, ownOnly = false) {
+  constructor(kinds: readonly PieceKind[], replacement: PieceClass) {
     this.#kinds = kinds;
     this.#replacement = replacement;
-    this.#ownOnly = ownOnly;
   }
 
-  *plans({ board, turn }: GameState): IterableIterator<CardPlan> {
+  *plans({ board }: GameState): IterableIterator<CardPlan> {
     for (const [target, piece] of board.entries()) {
-      if (piece.color === 'yellow' || !this.#kinds.some(kind => kind === piece.kind) || (this.#ownOnly && piece.color !== turn)) continue;
+      if (piece.color === 'yellow' || !this.#kinds.some(kind => kind === piece.kind)) continue;
       yield { target, changes: { [target]: new this.#replacement({ ...piece, color: piece.color }) } };
     }
   }
@@ -143,12 +143,39 @@ const actualZombies: CardDefinition = {
       for (let index = start; index < slots.length; index++) {
         const next = [...chosen, slots[index]];
         yield {
-          choices: next.map(([square]) => square), changes: Object.fromEntries(next), spendGraveyardPawns: next.length,
+          choices: next.map(([square]) => square), changes: Object.fromEntries(next),
+          graveyardSpend: { color: turn, kind: 'pawn', count: next.length },
         };
         if (next.length < limit) yield* placements(index + 1, next);
       }
     }
     yield* placements(0, []);
+  },
+};
+
+export function graveRobberyPiece({ graveyards, turn }: Pick<GameState, 'graveyards' | 'turn'>): PieceKind | undefined {
+  const graveyard = graveyards[opponent(turn)];
+  let best: PieceKind | undefined;
+  // Equal values keep the first kind in the material table.
+  for (const kind of Object.keys(pieceMaterialValues) as PieceKind[]) {
+    if ((graveyard[kind] ?? 0) > 0 && (!best || pieceMaterialValues[kind] > pieceMaterialValues[best])) best = kind;
+  }
+  return best;
+}
+
+const graveRobbery: CardDefinition = {
+  *plans(state) {
+    const { board, turn, sequence } = state;
+    const kind = graveRobberyPiece(state);
+    if (!kind) return;
+    const rank = turn === 'white' ? 0 : 7;
+    let id = 'grave-robbery-' + (sequence + 1);
+    while (board.squareOf(id) !== undefined || board.hasMoved(id) || board.hasTakenTurn(id)) id += '-';
+    const zombie = createPiece(kind, { id, color: turn, isZombie: true });
+    for (const target of board.tiles) {
+      if (squareCoordinates(target)[1] !== rank || board.at(target) || !board.canStop(turn, target)) continue;
+      yield { target, changes: { [target]: zombie }, graveyardSpend: { color: opponent(turn), kind, count: 1 } };
+    }
   },
 };
 
@@ -295,13 +322,11 @@ const topsyTurvy: PieceEffectRule = {
 };
 
 const boardRotation: CardDefinition = {
-  *plans({ ply, scheduledEffects }) {
+  *plans({ ply, scheduledEffects, turn }) {
     if (scheduledEffects.some(effect => effect.kind === boardRotationCard)) return;
     yield {
       changes: {},
-      schedule: Array.from({ length: 4 }, (_, step) => ({
-        kind: boardRotationCard, afterPly: ply + step + 1,
-      })),
+      schedule: [{ kind: boardRotationCard, afterPly: ply + 6, data: turn }],
     };
   },
 };
@@ -322,21 +347,86 @@ class TileElevationCard implements CardDefinition {
 }
 
 const expansion: CardDefinition = {
-  *plans({ board }) {
-    for (const target of board.expansionTargets()) yield { target, changes: {}, addTiles: [target] };
+  *plans({ board }, requested) {
+    for (const { tiles, missing } of board.expansionRows()) {
+      for (const target of tiles) {
+        if (!requested || requested.target === target) yield { target, changes: {}, addTiles: missing };
+      }
+    }
+  },
+};
+
+const lowerTileLevels = { raised: 'normal', normal: 'lowered', lowered: 'removed' } as const;
+
+export function lowerTileOnce(board: Board, square: Square): Board {
+  const level = lowerTileLevels[board.terrainAt(square)];
+  return level === 'removed' ? board.withChanges({ [square]: null }).withoutTiles([square])
+    : board.withTerrain({ [square]: level });
+}
+
+const lowerTile: CardDefinition = {
+  *plans({ board }, requested) {
+    const firstTargets = requested?.target ? [requested.target] : board.tiles;
+    const second = requested?.choices?.[0];
+    const secondTargets = isSquare(second) ? [second] : board.tiles;
+    for (const target of firstTargets) {
+      if (!board.hasTile(target)) continue;
+      const firstLevel = lowerTileLevels[board.terrainAt(target)];
+      for (const next of secondTargets) {
+        if (!board.hasTile(next) || (next === target && firstLevel === 'removed')) continue;
+        const nextLevel = next === target && firstLevel !== 'removed'
+          ? lowerTileLevels[firstLevel] : lowerTileLevels[board.terrainAt(next)];
+        const terrain: Partial<Record<Square, Terrain>> = {};
+        const removeTiles: Square[] = [];
+        if (next !== target) {
+          if (firstLevel === 'removed') removeTiles.push(target);
+          else terrain[target] = firstLevel;
+        }
+        if (nextLevel === 'removed') removeTiles.push(next);
+        else terrain[next] = nextLevel;
+        yield { target, choices: [next], changes: {}, terrain, removeTiles };
+      }
+    }
   },
 };
 
 const jail: CardDefinition = {
-  *plans({ board, turn }) {
-    const destination = jailSquares[turn];
+  *plans({ board, turn, ply }) {
+    const destination = rotateSquare(jailSquares[turn], board.orientation);
     if (board.at(destination)) return;
     const addTiles = board.hasTile(destination) ? undefined : [destination];
     for (const [target, piece] of board.entries()) {
-      if (piece.color === 'yellow') continue;
-      yield { target, changes: { [target]: null, [destination]: piece }, addTiles };
+      if (piece.isKing || piece.color === 'yellow' || piece.isJailed) continue;
+      yield {
+        target, addTiles,
+        changes: { [target]: null, [destination]: piece.withEffects([...piece.effects, { kind: jailedEffect }]) },
+        schedule: [{
+          kind: jailCard, afterPly: ply + 7,
+          data: { id: piece.id, origin: rotateSquare(target, -board.orientation) },
+        }],
+      };
     }
   },
+};
+
+const releasePrisoner: ScheduledEffectRule = ({ data }, board) => {
+  if (!data || typeof data !== 'object' || !('id' in data) || typeof data.id !== 'string'
+    || !('origin' in data) || !isSquare(data.origin)) return {};
+  const from = board.squareOf(data.id);
+  const prisoner = from && board.at(from);
+  if (!from || !prisoner || !prisoner.isJailed) return {};
+  const origin = rotateSquare(data.origin, board.orientation);
+  const available = (square: Square) => board.hasTile(square) && !board.at(square) && board.canStop(prisoner.color, square);
+  let to = available(origin) ? origin : undefined;
+  if (!to) {
+    const jailTiles = new Set(Object.values(jailSquares).map(square => rotateSquare(square, board.orientation)));
+    [to] = board.nearestEmptyTiles(origin, prisoner.color, square => !jailTiles.has(square));
+  }
+  if (!to) return { retry: true };
+  return {
+    releasedPrisoner: prisoner.id,
+    changes: { [from]: null, [to]: prisoner.withEffects(prisoner.effects.filter(effect => effect.kind !== jailedEffect)) },
+  };
 };
 
 const holyHell: CardDefinition = {
@@ -348,7 +438,7 @@ const holyHell: CardDefinition = {
 
 const holyHellEffect: PlayerEffectRule = {
   afterEnPassant(board, owner, random) {
-    const kings = board.kingSquares(opponent(owner));
+    const kings = board.kingSquares(opponent(owner)).filter(square => !board.at(square)?.isJailed);
     if (!kings.length) return {};
     const target = kings[Math.floor(random() * kings.length)];
     return { [target]: null };
@@ -431,7 +521,7 @@ const ultimatum: CardDefinition = {
   *plans({ board, ply, turn, rules, playerEffects }) {
     const view = rules.boardFor(board, turn, playerEffects);
     for (const [source, queen] of view.entries()) {
-      if (queen.kind !== 'queen' || queen.color !== turn) continue;
+      if (queen.kind !== 'queen' || queen.color !== turn || queen.isJailed) continue;
       const seen = new Set<Square>();
       for (const [dx, dy] of adjacent) {
         const heading = view.offset(source, dx, dy);
@@ -518,7 +608,7 @@ const paintTheRoses: CardDefinition = {
   *plans({ board, turn, rules, playerEffects }) {
     const view = rules.boardFor(board, turn, playerEffects);
     for (const [source, queen] of view.entries()) {
-      if (queen.kind !== 'queen' || queen.color !== turn) continue;
+      if (queen.kind !== 'queen' || queen.color !== turn || queen.isJailed) continue;
       const neighbors = [...new Set(adjacent.flatMap(([dx, dy]) => {
         const square = view.offset(source, dx, dy);
         return square ? [square] : [];
@@ -648,6 +738,8 @@ const charlieHorse: CardDefinition = {
 
 const cards = {
   [actualZombiesCard]: actualZombies,
+  [graveRobberyCard]: graveRobbery,
+  [threePawnsInATrenchcoatCard]: threePawnsInATrenchcoat,
   [preciousSilverCard]: preciousSilver,
   [starsCard]: stars,
   [mindControlCard]: mindControl,
@@ -657,7 +749,7 @@ const cards = {
   [chessdleCard]: {
     *plans({ board, turn }: GameState) {
       for (const [target, piece] of board.entries()) {
-        if (piece.color === opponent(turn)) yield { target, changes: {}, chessdleTarget: piece.id };
+        if (piece.color === opponent(turn) && !piece.isJailed) yield { target, changes: {}, chessdleTarget: piece.id };
       }
     },
   },
@@ -666,9 +758,17 @@ const cards = {
   [expansionCard]: expansion,
   [moveTheGoalpostCard]: { *plans() { yield { changes: {}, extendPromotionLine: true }; } },
   [raiseTileCard]: new TileElevationCard({ lowered: 'normal', normal: 'raised' }),
-  [lowerTileCard]: new TileElevationCard({ raised: 'normal', normal: 'lowered' }),
+  [lowerTileCard]: lowerTile,
   [boardRotationCard]: boardRotation,
-  [matriarchyCard]: new TransformCard(['queen'], King, true),
+  [matriarchyCard]: {
+    *plans({ board, turn }: GameState) {
+      for (const [target, piece] of board.entries()) {
+        if (piece.color === turn && piece.kind === 'queen' && !piece.isKing && !piece.isJailed) {
+          yield { target, changes: { [target]: piece.withKingStatus() } };
+        }
+      }
+    },
+  },
   [princeAndPauperCard]: princeAndPauper,
   [secretHandshakeCard]: secretHandshake,
   [gutsAndGloryCard]: gutsAndGlory,
@@ -692,6 +792,7 @@ const cards = {
 export const standardRules = new Rules({
   cards,
   pieceEffects: {
+    [threePawnsInATrenchcoatCard]: {},
     [topsyTurvyEffect]: topsyTurvy,
     [vowAbstentionEffect]: { preventsCapture: true },
     [starsCard]: starsEffect,
@@ -704,7 +805,8 @@ export const standardRules = new Rules({
   },
   scheduledEffects: {
     [timewayAidCard]: returnFutureQueen,
-    [boardRotationCard]: () => ({ clockwiseQuarterTurns: 1 }),
+    [boardRotationCard]: (_effect, board) => ({ clockwiseQuarterTurns: -board.orientation }),
+    [jailCard]: releasePrisoner,
     [ultimatumCard]: ultimatumStrike,
   },
 });

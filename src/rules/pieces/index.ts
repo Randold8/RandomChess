@@ -6,6 +6,7 @@ import type { PieceKind } from '../types.ts';
 
 export { Piece } from './piece.ts';
 export type { PieceState, PieceView } from './piece.ts';
+export { pieceMaterialValues } from './material.ts';
 export { Bishop, King, Knight, Queen, Rook, YellowKing } from './standard.ts';
 export { Pawn, Jumper, CrownedJumper };
 

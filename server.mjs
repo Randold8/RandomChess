@@ -27,6 +27,7 @@ const assets = new Map([
   ['/ui/king-shatter.ts', ['ui/king-shatter.ts', 'text/javascript; charset=utf-8']],
   ['/ui/knight-motion.ts', ['ui/knight-motion.ts', 'text/javascript; charset=utf-8']],
   ['/ui/ultimatum-motion.ts', ['ui/ultimatum-motion.ts', 'text/javascript; charset=utf-8']],
+  ['/ui/trenchcoat-motion.ts', ['ui/trenchcoat-motion.ts', 'text/javascript; charset=utf-8']],
   ['/ui/stars-motion.ts', ['ui/stars-motion.ts', 'text/javascript; charset=utf-8']],
   ['/ui/wrap-motion.ts', ['ui/wrap-motion.ts', 'text/javascript; charset=utf-8']],
 ]);

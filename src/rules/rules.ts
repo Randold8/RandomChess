@@ -3,7 +3,7 @@ import type { Board } from './board.ts';
 import type { GameState } from './match.ts';
 import type { Piece } from './pieces/piece.ts';
 import type {
-  BoardChanges, CardAction, CastlingRights, Color, LandingRestriction, PieceColor, PieceContext, PieceEffect, PiecePlan, ScheduledEffect, Square, TerrainChanges,
+  BoardChanges, CardAction, CastlingRights, Color, GraveyardSpend, LandingRestriction, PieceColor, PieceContext, PieceEffect, PiecePlan, ScheduledEffect, Square, TerrainChanges,
 } from './types.ts';
 
 export type CardPlan = Readonly<Pick<CardAction, 'target' | 'choices' | 'summon'> & {
@@ -11,10 +11,12 @@ export type CardPlan = Readonly<Pick<CardAction, 'target' | 'choices' | 'summon'
   terrain?: TerrainChanges;
   landingRestriction?: LandingRestriction;
   addTiles?: readonly Square[];
+  removeTiles?: readonly Square[];
   extendPromotionLine?: true;
   chessdleTarget?: string;
   darkBargainKing?: string;
-  spendGraveyardPawns?: number;
+  graveyardSpend?: GraveyardSpend;
+  mergedPawnIds?: readonly string[];
   controlledMove?: PiecePlan;
   captureParticipants?: readonly Square[];
   grantPlayerEffect?: string;
@@ -23,7 +25,7 @@ export type CardPlan = Readonly<Pick<CardAction, 'target' | 'choices' | 'summon'
 
 export interface CardDefinition {
   readonly unorderedChoices?: boolean;
-  plans(state: GameState): Iterable<CardPlan>;
+  plans(state: GameState, requested?: CardAction): Iterable<CardPlan>;
 }
 
 export interface PieceEffectRule {
@@ -45,6 +47,8 @@ export interface PlayerEffectRule {
 type ScheduledEffectResult = BoardChanges | Readonly<{ clockwiseQuarterTurns: number }>
   | Readonly<{ move: { from: Square; to: Square }; changes: BoardChanges }>
   | Readonly<{ blast: Square; changes: BoardChanges }>
+  | Readonly<{ releasedPrisoner: string; changes: BoardChanges }>
+  | Readonly<{ retry: true }>
   | Readonly<{ returnPiece: true; changes: BoardChanges }>;
 export type ScheduledEffectRule = (
   effect: ScheduledEffect, board: Board, movesFrom: (square: Square) => Iterable<PiecePlan>,
@@ -120,6 +124,7 @@ export class Rules {
   }
 
   moves(context: PieceContext, piece: Piece, from: Square): Iterable<PiecePlan> {
+    if (piece.isJailed) return [];
     const board = this.boardFor(context.board, piece.color, context.playerEffects);
     const pieceContext = board === context.board ? context : { ...context, board };
     let moves = piece.moves(pieceContext, from);
@@ -129,7 +134,7 @@ export class Rules {
       if (rule.moves) moves = rule.moves(effect, pieceContext, piece, from, moves);
       if (rule.preventsCapture) preventsCapture = true;
     }
-    return preventsCapture || board.hasTerrain || board.tiles.length !== 64 || board.landingRestrictions.length
+    return preventsCapture || board.hasTerrain || board.hasJailedPieces || board.tiles.length !== 64 || board.landingRestrictions.length
       || board.kingSquares('yellow').length
       ? this.allowedMoves(board, piece, from, moves, preventsCapture) : moves;
   }
@@ -184,7 +189,8 @@ export class Rules {
 
   attacks(context: PieceContext, piece: Piece, from: Square, target: Square): boolean {
     const board = this.boardFor(context.board, piece.color, context.playerEffects);
-    if (board.at(target)?.color === 'yellow') return false;
+    const victim = board.at(target);
+    if (piece.isJailed || victim?.isJailed || victim?.color === 'yellow') return false;
     if (piece.capturesByLanding && !board.canStop(piece.color, target)) return false;
     const lowered = board.terrainAt(from) === 'lowered';
     if (lowered && piece.capturesDifferently) return false;

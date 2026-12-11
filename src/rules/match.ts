@@ -6,9 +6,10 @@ import { createPiece, Piece, YellowKing } from './pieces/index.ts';
 import type { PieceState } from './pieces/index.ts';
 import { promotePawn, promotionKinds } from './pieces/pawn.ts';
 import type { CardPlan, Rules } from './rules.ts';
+import { spillCapturedPawns, trenchcoatPawns } from './trenchcoat.ts';
 import type {
-  Action, BoardChanges, CardAction, CastleSide, CastlingRights, Color, EffectBurst, EffectMove, EffectRemoval, GameStatus, Graveyards, Hands, PassAction, PieceColor, PieceKind, PiecePlan, PromoteAction,
-  Movement, Promotion, ResolveChessdleAction, ScheduledEffect, Square, TerrainChanges,
+  Action, BoardChanges, CardAction, CastleSide, CastlingRights, Color, EffectBurst, EffectMove, EffectRemoval, GameStatus, GraveyardSpend, Graveyards, Hands, PassAction, PieceColor, PieceKind, PiecePlan, PromoteAction,
+  Movement, Promotion, ResolveChessdleAction, RotationDirection, ScheduledEffect, Square, StartRotationAction, TerrainChanges,
 } from './types.ts';
 
 export type PendingChessdle = Readonly<{ sequence: number; targetId: string }>;
@@ -36,6 +37,7 @@ export interface GameState {
   readonly castling: CastlingRights;
   readonly enPassant: Square | null;
   readonly scheduledEffects: readonly ScheduledEffect[];
+  readonly rotationStartedPly?: number;
   readonly rules: Rules;
 }
 
@@ -142,7 +144,7 @@ function castlingRights(previous: Board, board: Board, rights: CastlingRights): 
   return Object.freeze({ white: forColor('white'), black: forColor('black') });
 }
 
-type TurnAction = Exclude<Action, PromoteAction | ResolveChessdleAction>;
+type TurnAction = Exclude<Action, PromoteAction | ResolveChessdleAction | StartRotationAction>;
 type Plan = PiecePlan | (Omit<CardPlan, 'target' | 'choices' | 'summon'> & { action: CardAction })
   | { action: PassAction; changes: BoardChanges };
 
@@ -165,7 +167,7 @@ function* candidatePlans(state: GameState, requested?: Exclude<TurnAction, PassA
   if (!requested || requested.type === 'playCard') {
     for (const card of new Set(state.hands[turn])) {
       if (requested && requested.card !== card) continue;
-      for (const { target, choices, summon, ...plan } of rules.card(card).plans(state)) {
+      for (const { target, choices, summon, ...plan } of rules.card(card).plans(state, requested)) {
         const action: CardAction = {
           type: 'playCard', card, ...(target ? { target } : {}), ...(choices ? { choices } : {}),
           ...(summon ? { summon } : {}),
@@ -191,6 +193,7 @@ function sameCardChoices(expected: CardAction, actual: CardAction, rules: Rules)
 }
 
 function sameAction(expected: TurnAction, actual: TurnAction, rules: Rules): boolean {
+  if (expected.endRotation !== actual.endRotation) return false;
   switch (expected.type) {
     case 'pass':
       return actual.type === 'pass';
@@ -203,20 +206,58 @@ function sameAction(expected: TurnAction, actual: TurnAction, rules: Rules): boo
   }
 }
 
+const rotationDirections = [-1, 1] as const;
+
+function ownsCircus(state: GameState): boolean {
+  return state.scheduledEffects.some(effect => effect.kind === boardRotationCard && effect.data === state.turn
+    && effect.afterPly > state.ply);
+}
+
+function needsStartRotation(state: GameState): boolean {
+  return state.rotationStartedPly !== state.ply && ownsCircus(state);
+}
+
+function afterStartRotation(state: GameState, direction: RotationDirection): GameState {
+  return {
+    ...state,
+    board: state.board.rotated(direction),
+    enPassant: null,
+    rotationStartedPly: state.ply,
+  };
+}
+
+function* endRotationPlans(state: GameState, plan: Plan): IterableIterator<Plan> {
+  if (!ownsCircus(state) && !(plan.action.type === 'playCard' && plan.action.card === boardRotationCard)) {
+    yield plan;
+    return;
+  }
+  for (const endRotation of rotationDirections) {
+    // The plan retains its original coordinates until the selected turn is complete.
+    yield { ...plan, action: { ...plan.action, endRotation } } as Plan;
+  }
+}
+
+export function endRotationChoices(state: GameState, actions: readonly Action[], selected: TurnAction): RotationDirection[] {
+  return actions.flatMap(action => {
+    if (!('endRotation' in action) || action.endRotation === undefined) return [];
+    return sameAction(action, { ...selected, endRotation: action.endRotation }, state.rules) ? [action.endRotation] : [];
+  });
+}
+
 function sameMovement(expected: Movement | undefined, actual: Movement | undefined): boolean {
   if (!expected) return actual === undefined;
-  if (!actual || actual.from !== expected.from) return false;
+  if (!actual || actual.from !== expected.from || actual.endRotation !== expected.endRotation) return false;
   if (expected.type === 'jump') return actual.type === 'jump' && sameList(expected.path, actual.path);
   return actual.type === 'move' && expected.to === actual.to && expected.step === actual.step && expected.promotion === actual.promotion;
 }
 
-type BoardTransition = readonly [before: Board, after: Board];
+type BoardTransition = readonly [before: Board, after: Board, mergedPawnIds?: readonly string[]];
 type ResolvedPlan = Pick<GameState, 'board' | 'castling' | 'enPassant' | 'scheduledEffects' | 'effectMoves' | 'effectRemovals' | 'effectBursts'> & {
   action: TurnAction;
   transitions: BoardTransition[];
   chessdleTarget?: string;
   darkBargainKing?: string;
-  spendGraveyardPawns?: number;
+  graveyardSpend?: GraveyardSpend;
   enPassantCapture: boolean;
   moverColor: Color;
   grantPlayerEffect?: string;
@@ -229,12 +270,12 @@ function applyChanges(board: Board, changes: BoardChanges, turnPieceId?: string)
     : board;
 }
 
-function applyEffect(board: Board, changes: BoardChanges, effect: string, removals: EffectRemoval[], turnPieceId?: string): Board {
+function applyEffect(board: Board, changes: BoardChanges, effect: string, removals: EffectRemoval[], turnPieceId?: string, mergedPawnIds?: readonly string[]): Board {
   const updated = applyChanges(board, changes, turnPieceId);
   for (const key of Object.keys(changes)) {
     const square = key as Square;
     const piece = board.at(square);
-    if (piece && !updated.squareOf(piece.id)) removals.push({ effect, square, piece });
+    if (piece && !mergedPawnIds?.includes(piece.id) && !updated.squareOf(piece.id)) removals.push({ effect, square, piece });
   }
   return updated;
 }
@@ -245,19 +286,23 @@ function dieOnCapture(before: Board, after: Board, mover: Piece | null, changes:
   return square === undefined ? after : applyEffect(after, { [square]: null }, 'zombieCapture', removals);
 }
 
-function updateGraveyards(state: GameState, transitions: readonly BoardTransition[], spentPawns = 0): Graveyards {
+function updateGraveyards(state: GameState, transitions: readonly BoardTransition[], spend?: GraveyardSpend): Graveyards {
   const changed: Partial<Record<Color, Record<string, number>>> = {};
   const tally = (color: Color): Record<string, number> => changed[color] ??= Object.assign(Object.create(null), state.graveyards[color]);
-  if (spentPawns) {
-    const counts = tally(state.turn);
-    counts.pawn -= spentPawns;
-    if (counts.pawn === 0) delete counts.pawn;
+  if (spend) {
+    const counts = tally(spend.color);
+    counts[spend.kind] -= spend.count;
+    if (counts[spend.kind] === 0) delete counts[spend.kind];
   }
-  for (const [before, after] of transitions) {
+  for (const [before, after, mergedPawnIds] of transitions) {
     for (const [, piece] of before.entries()) {
-      if (piece.color === 'yellow' || after.squareOf(piece.id) !== undefined) continue;
+      if (piece.color === 'yellow' || after.squareOf(piece.id) !== undefined || mergedPawnIds?.includes(piece.id)) continue;
+      const pawns = trenchcoatPawns(piece);
+      const count = pawns ? pawns.filter(pawn => after.squareOf(pawn.id) === undefined).length : 1;
+      if (!count) continue;
+      const kind = pawns ? 'pawn' : piece.kind;
       const counts = tally(piece.color);
-      counts[piece.kind] = (counts[piece.kind] ?? 0) + 1;
+      counts[kind] = (counts[kind] ?? 0) + count;
     }
   }
   if (!changed.white && !changed.black) return state.graveyards;
@@ -289,7 +334,7 @@ function nextTurnPromotion(state: GameState) {
   for (const id of state.pendingPromotions) {
     const square = board.squareOf(id);
     const pawn = square === undefined ? null : board.at(square);
-    if (square !== undefined && pawn?.kind === 'pawn' && pawn.color === turn) return { square, pawn };
+    if (square !== undefined && pawn?.kind === 'pawn' && pawn.color === turn && !pawn.isJailed) return { square, pawn };
   }
 }
 
@@ -297,7 +342,7 @@ function hasPendingPromotionFor(board: Board, pendingPromotions: readonly string
   return pendingPromotions.some(id => {
     const square = board.squareOf(id);
     const pawn = square === undefined ? null : board.at(square);
-    return pawn?.kind === 'pawn' && pawn.color === color;
+    return pawn?.kind === 'pawn' && pawn.color === color && !pawn.isJailed;
   });
 }
 
@@ -320,16 +365,22 @@ function* expandTurnPromotions(state: GameState, kinds: readonly Promotion[] = t
 }
 
 function* opponentNonCardOutcomes(state: GameState): IterableIterator<Board> {
+  if (needsStartRotation(state)) {
+    for (const direction of rotationDirections) yield* opponentNonCardOutcomes(afterStartRotation(state, direction));
+    return;
+  }
   let hasMove = false;
-  for (const plan of piecePlans(state)) {
+  for (const piecePlan of piecePlans(state)) for (const plan of endRotationPlans(state, piecePlan)) {
     const resolved = resolve(state, plan, false, false);
     if (!resolved || !resolved.board.kingSquares(state.turn).length) continue;
     hasMove = true;
     yield resolved.board;
   }
   if (!hasMove && hasDueNonRotationEffect(state.scheduledEffects, state.ply + 1)) {
-    const passed = resolve(state, { action: { type: 'pass' }, changes: {} }, false, false);
-    if (passed && passed.board.kingSquares(state.turn).length) yield passed.board;
+    for (const plan of endRotationPlans(state, { action: { type: 'pass' }, changes: {} })) {
+      const passed = resolve(state, plan, false, false);
+      if (passed && passed.board.kingSquares(state.turn).length) yield passed.board;
+    }
   }
 }
 
@@ -373,6 +424,9 @@ function hasSafeKingAfterTurn(
 function resolve(
   state: GameState, plan: Plan, trackTransitions: boolean, checkFutureThreats = true, includeDeadlines = trackTransitions,
 ): ResolvedPlan | undefined {
+  const graveyardSpend = 'graveyardSpend' in plan ? plan.graveyardSpend : undefined;
+  if (graveyardSpend && (!Number.isSafeInteger(graveyardSpend.count) || graveyardSpend.count <= 0
+    || graveyardSpend.count > (state.graveyards[graveyardSpend.color][graveyardSpend.kind] ?? 0))) return;
   const layout = 'addTiles' in plan && plan.addTiles ? state.board.withTiles(plan.addTiles) : state.board;
   const movement = 'controlledMove' in plan ? plan.controlledMove : 'from' in plan.action ? plan as PiecePlan : undefined;
   const mover = movement ? state.board.at(movement.action.from) : null;
@@ -380,17 +434,25 @@ function resolve(
   const moverColor = mover?.color ?? state.turn;
   const effectRemovals: EffectRemoval[] = [];
   const transitions: BoardTransition[] = [];
-  const track = (before: Board, after: Board) => {
-    if (trackTransitions && before !== after) transitions.push([before, after]);
+  const track = (before: Board, after: Board, mergedPawnIds?: readonly string[]) => {
+    if (trackTransitions && before !== after) transitions.push([before, after, mergedPawnIds]);
     return after;
   };
-  if (plan.action.type === 'playCard' && !layout.allowsLandings(plan.changes)) return;
+  const removed = 'removeTiles' in plan ? plan.removeTiles : undefined;
+  const changes: BoardChanges = removed?.length
+    ? { ...plan.changes, ...Object.fromEntries(removed.map(square => [square, null])) }
+    : plan.changes;
+  if (plan.action.type === 'playCard' && !layout.allowsLandings(changes)) return;
   if (movement?.intermediate && !layout.allowsLandings(movement.intermediate)) return;
   const intermediate = movement?.intermediate ? applyChanges(layout, movement.intermediate, mover?.id) : layout;
+  const mergedPawnIds = 'mergedPawnIds' in plan ? plan.mergedPawnIds : undefined;
   let board = plan.action.type === 'playCard'
-    ? applyEffect(intermediate, plan.changes, plan.action.card, effectRemovals, mover?.id)
-    : applyChanges(intermediate, plan.changes, mover?.id);
+    ? applyEffect(intermediate, changes, plan.action.card, effectRemovals, mover?.id, mergedPawnIds)
+    : applyChanges(intermediate, changes, mover?.id);
+  const captureParticipants = 'captureParticipants' in plan ? plan.captureParticipants : undefined;
+  if (movement || captureParticipants?.length) board = spillCapturedPawns(intermediate, board, changes, moverColor);
   if ('terrain' in plan && plan.terrain) board = board.withTerrain(plan.terrain);
+  if (removed?.length) board = board.withoutTiles(removed);
   if ('landingRestriction' in plan && plan.landingRestriction) board = board.withLandingRestriction(plan.landingRestriction);
   if ('extendPromotionLine' in plan && plan.extendPromotionLine) board = board.withExtendedPromotionLine(state.turn);
   const spentPlayerEffects: string[] = [];
@@ -406,21 +468,22 @@ function resolve(
     }
   }
   if (intermediate !== layout) track(state.board, intermediate);
-  track(intermediate !== layout ? intermediate : state.board, board);
-  board = track(board, dieOnCapture(state.board, board, mover, plan.changes, effectRemovals));
-  if ('captureParticipants' in plan) {
-    for (const square of plan.captureParticipants ?? []) {
-      board = track(board, dieOnCapture(state.board, board, state.board.at(square), plan.changes, effectRemovals));
+  track(intermediate !== layout ? intermediate : state.board, board, mergedPawnIds);
+  board = track(board, dieOnCapture(state.board, board, mover, changes, effectRemovals));
+  if (captureParticipants) {
+    for (const square of captureParticipants) {
+      board = track(board, dieOnCapture(state.board, board, state.board.at(square), changes, effectRemovals));
     }
   }
   const rights = intermediate === layout ? state.castling : castlingRights(state.board, intermediate, state.castling);
   let castling = castlingRights(state.board, board, rights);
   let enPassant = movement?.enPassant ?? null;
-  let rotation = 0;
+  let rotation = plan.action.endRotation ?? 0;
   let scheduledEffects = state.scheduledEffects;
   const effectMoves: EffectMove[] = [];
   const effectBursts: EffectBurst[] = [];
   const timewayDeadlines: ScheduledEffect[] = [];
+  const retriedEffects: ScheduledEffect[] = [];
 
   function completeEffect(effect: ScheduledEffect) {
     const result = state.rules.scheduledEffect(effect.kind)(effect, board, square => {
@@ -431,13 +494,18 @@ function resolve(
       rotation += result.clockwiseQuarterTurns;
       return;
     }
+    if ('retry' in result) {
+      retriedEffects.push(Object.freeze({ ...effect, afterPly: state.ply + 2 }));
+      return;
+    }
     const changes = 'changes' in result ? result.changes : result;
-    if (!board.allowsLandings(changes)) return;
+    if (!board.allowsLandings(changes, 'releasedPrisoner' in result ? result.releasedPrisoner : undefined)) return;
     if ('move' in result) effectMoves.push(Object.freeze({ ...result.move, effect: effect.kind, before: board }));
-    const moved = applyEffect(board, changes, effect.kind, effectRemovals);
+    const striker = 'move' in result ? board.at(result.move.from) : null;
+    const updated = applyEffect(board, changes, effect.kind, effectRemovals);
+    const moved = striker ? spillCapturedPawns(board, updated, changes, striker.color) : updated;
     if (!('returnPiece' in result)) track(board, moved);
     if ('blast' in result) effectBursts.push(Object.freeze({ effect: effect.kind, center: result.blast, before: board, after: moved }));
-    const striker = 'move' in result ? board.at(result.move.from) : null;
     const nextBoard = track(moved, dieOnCapture(board, moved, striker, changes, effectRemovals));
     castling = castlingRights(board, nextBoard, castling);
     board = nextBoard;
@@ -452,7 +520,7 @@ function resolve(
       else if (effect.kind === timewayAidCard) timewayDeadlines.push(effect);
       else completeEffect(effect);
     }
-    scheduledEffects = Object.freeze(remaining);
+    scheduledEffects = Object.freeze([...remaining, ...retriedEffects]);
   }
 
   const beforeRotationRemovals = effectRemovals.length;
@@ -479,7 +547,7 @@ function resolve(
     ...('grantPlayerEffect' in plan ? { grantPlayerEffect: plan.grantPlayerEffect } : {}),
     ...('chessdleTarget' in plan ? { chessdleTarget: plan.chessdleTarget } : {}),
     ...('darkBargainKing' in plan ? { darkBargainKing: plan.darkBargainKing } : {}),
-    ...('spendGraveyardPawns' in plan ? { spendGraveyardPawns: plan.spendGraveyardPawns } : {}),
+    ...(graveyardSpend ? { graveyardSpend } : {}),
   };
 }
 
@@ -491,7 +559,7 @@ function* legalPlans(state: GameState, requested?: TurnAction): IterableIterator
   if (gameStatus(state).type !== 'playing') return;
   const requestedPlay = requested?.type === 'pass' ? undefined : requested;
   let found = false;
-  for (const plan of candidatePlans(state, requestedPlay)) {
+  for (const base of candidatePlans(state, requestedPlay)) for (const plan of endRotationPlans(state, base)) {
     if (requestedPlay && !sameAction(plan.action, requestedPlay, state.rules)) continue;
     const resolved = resolve(state, plan, requestedPlay !== undefined);
     if (!resolved) continue;
@@ -500,8 +568,11 @@ function* legalPlans(state: GameState, requested?: TurnAction): IterableIterator
     yield resolved;
   }
   if (found || requestedPlay || state.cardEscape) return;
-  const pass = resolve(state, { action: { type: 'pass' }, changes: {} }, requested !== undefined);
-  if (pass) yield pass;
+  for (const plan of endRotationPlans(state, { action: { type: 'pass' }, changes: {} })) {
+    if (requested && !sameAction(plan.action, requested, state.rules)) continue;
+    const pass = resolve(state, plan, requested !== undefined);
+    if (pass) yield pass;
+  }
 }
 
 function promotionQueue(board: Board, previous: readonly string[], transitions: readonly BoardTransition[]): readonly string[] {
@@ -510,7 +581,7 @@ function promotionQueue(board: Board, previous: readonly string[], transitions: 
   // A pawn keeps an earned promotion if a later effect moves it again before its turn.
   for (const [before, after] of transitions) {
     for (const [square, piece] of after.entries()) {
-      if (piece.kind !== 'pawn' || piece.color === 'yellow' || !after.isPromotionTile(square, piece.color)) continue;
+      if (piece.kind !== 'pawn' || piece.color === 'yellow' || piece.isJailed || !after.isPromotionTile(square, piece.color)) continue;
       const from = before.squareOf(piece.id);
       if (from !== undefined && (from !== square || before.at(from)?.color !== piece.color || !before.isPromotionTile(square, piece.color))) eligible.add(piece.id);
     }
@@ -528,6 +599,9 @@ function nextPromotion(state: GameState) {
 
 export function legalActions(state: GameState): Action[] {
   if (state.chessdle) return [];
+  if (needsStartRotation(state) && gameStatus(state).type === 'playing') {
+    return rotationDirections.map(direction => ({ type: 'rotateBoard', direction }));
+  }
   const pending = nextPromotion(state);
   if (pending) return promotionKinds.map(promotion => ({ type: 'promote', square: pending.square, promotion }));
   return Array.from(legalPlans(state), plan => plan.action);
@@ -537,20 +611,17 @@ export function legalPieceMovesFrom(state: GameState, from: Square): Movement[] 
   const piece = state.board.at(from);
   if (!piece || piece.color === 'yellow' || gameStatus(state).type !== 'playing') return [];
   const position = piece.color === state.turn ? state : { ...state, turn: piece.color, enPassant: null };
-  return Array.from(piecePlans(position, from)).flatMap(plan => resolve(position, plan, false) ? [plan.action] : []);
+  return Array.from(piecePlans(position, from)).flatMap(plan =>
+    Array.from(endRotationPlans(position, plan)).some(choice => resolve(position, choice, false)) ? [plan.action] : []);
 }
 
 function legalPieceMoveCount(state: GameState): number {
   let count = 0;
   for (const plan of piecePlans(state)) {
-    if (resolve(state, plan, false)) count++;
+    if (Array.from(endRotationPlans(state, plan)).some(choice => resolve(state, choice, false))) count++;
   }
   return count;
 }
-
-const materialValues = new Map(Object.entries({
-  pawn: 1, jumper: 2, knight: 3, bishop: 3, king: 3, crownedJumper: 4, rook: 5, queen: 9,
-} satisfies Record<PieceKind, number>));
 
 function yellowTarget(board: Board, caster: Color): Color | undefined {
   const material = { white: 0, black: 0 };
@@ -563,7 +634,7 @@ function yellowTarget(board: Board, caster: Color): Color | undefined {
       baseKingSeen[color] = true;
       continue;
     }
-    material[color] += materialValues.get(kind) ?? 0;
+    material[color] += piece.materialValue;
   }
   if (material.white <= 10 && material.black <= 10) return;
   const other = opponent(caster);
@@ -585,8 +656,9 @@ function yellowMove(state: GameState, king: YellowKing, from: Square) {
     black: hasNoPublicPieceEscape(state, 'black'),
   };
   for (const { action, changes } of king.moves(context, from)) {
-    if (action.type !== 'move') continue;
-    const board = state.board.withChanges(changes, king.id);
+    if (action.type !== 'move' || state.board.at(action.to)?.isJailed) continue;
+    const moved = state.board.withChanges(changes, king.id);
+    const board = spillCapturedPawns(state.board, moved, changes, king.color);
     const castling = castlingRights(state.board, board, state.castling);
     const captured = state.board.at(action.to);
     let matePriority = 0;
@@ -674,7 +746,8 @@ function canOpponentEliminateAllKings(state: GameState, victim: Color): boolean 
   const attackerKings = attackerState.board.kingSquares(attacker);
   if (!attackerKings.length) return false;
   if (victimKings.length === 1
-    && !hasDueNonRotationEffect(attackerState.scheduledEffects, attackerState.ply + 1)
+    && !ownsCircus(attackerState)
+    && !attackerState.scheduledEffects.some(effect => effect.afterPly <= attackerState.ply + 1)
     && !(attackerKings.length === 1 && attackerState.board.at(attackerKings[0])?.isZombie)) {
     return attackerState.rules.isSquareAttacked(
       attackerState.rules.context(attackerState.board, attackerState.castling, attackerState.enPassant, attackerState.playerEffects),
@@ -710,7 +783,8 @@ function legalCharlieHorsePlans(state: GameState, knight: Piece<Color>, from: Sq
   const plans: PiecePlan[] = [];
   for (const plan of state.rules.moves(context, knight, from)) {
     if (plan.action.type !== 'move') continue;
-    const moved = applyChanges(state.board, plan.changes, knight.id);
+    const updated = applyChanges(state.board, plan.changes, knight.id);
+    const moved = spillCapturedPawns(state.board, updated, plan.changes, knight.color);
     const afterMove = dieOnCapture(state.board, moved, knight, plan.changes, []);
     if (!afterMove.kingSquares(knightColor).length) continue;
     if (afterMove.kingSquares(opponent(knightColor)).length > 0) {
@@ -751,7 +825,8 @@ function advanceCharlieHorses(state: GameState, random: () => number): GameState
     const chosen = candidates[Math.floor(random() * candidates.length)];
     if (chosen.action.type !== 'move') continue;
     effectMoves.push(Object.freeze({ effect: charlieHorseCard, from, to: chosen.action.to, before: board }));
-    const moved = applyEffect(board, chosen.changes, charlieHorseCard, effectRemovals, knight.id);
+    const updated = applyEffect(board, chosen.changes, charlieHorseCard, effectRemovals, knight.id);
+    const moved = spillCapturedPawns(board, updated, chosen.changes, knight.color);
     if (moved !== board) transitions.push([board, moved]);
     const afterZombie = dieOnCapture(board, moved, knight, chosen.changes, effectRemovals);
     if (afterZombie !== moved) transitions.push([moved, afterZombie]);
@@ -774,6 +849,10 @@ function startTurn(state: GameState, random: () => number, beforeYellow?: GameSt
   if (state.chessdle || state.checkmateWinner || state.yellowWon || !bothPlayersHaveKings(state.board)) return state;
   const yellowCheckmateIfStuck = () => Boolean(state.pendingCharlieHorses?.yellowCheckmateIfStuck
     || (beforeYellow && !hasSurvivingTurn(state) && hasSurvivingTurn(beforeYellow)));
+  if (needsStartRotation(state)) {
+    return yellowCheckmateIfStuck()
+      ? Object.freeze({ ...state, pendingCharlieHorses: Object.freeze({ yellowCheckmateIfStuck: true }) }) : state;
+  }
   if (nextTurnPromotion(state)) {
     for (const [, piece] of state.board.entries()) {
       if (charlieHorseCasters(piece).includes(state.turn)) {
@@ -800,13 +879,23 @@ function stationaryYellowBetween(before: Board, after: Board): Set<Square> {
   return new Set(before.kingSquares('yellow').filter(square => after.at(square)?.id === before.at(square)?.id));
 }
 
-function planSurvives(state: GameState, plan: Plan, checkYellowSelfMate: boolean): boolean {
+function planSurvives(state: GameState, base: Plan, checkYellowSelfMate: boolean): boolean {
+  for (const plan of endRotationPlans(state, base)) {
+    if (resolvedPlanSurvives(state, plan, checkYellowSelfMate)) return true;
+  }
+  return false;
+}
+
+function resolvedPlanSurvives(state: GameState, plan: Plan, checkYellowSelfMate: boolean): boolean {
   const player = state.turn;
   const other = opponent(player);
   const track = plan.action.type === 'playCard';
   const resolved = resolve(state, plan, track, true, true);
   if (!resolved) return false;
-  const { action: accepted, enPassantCapture, moverColor, grantPlayerEffect, spentPlayerEffects, transitions, chessdleTarget, spendGraveyardPawns, darkBargainKing, ...next } = resolved;
+  const {
+    action: accepted, enPassantCapture, moverColor, grantPlayerEffect, spentPlayerEffects, transitions, chessdleTarget,
+    graveyardSpend, darkBargainKing, ...next
+  } = resolved;
   let hands = state.hands;
   let playerEffects = state.playerEffects;
   if (accepted.type === 'playCard') {
@@ -865,7 +954,7 @@ function planSurvives(state: GameState, plan: Plan, checkYellowSelfMate: boolean
       effectMoves: yellow.effectMoves,
     } : {}),
     pendingPromotions: track ? promotionQueue(board, state.pendingPromotions, transitions) : state.pendingPromotions,
-    graveyards: track || spendGraveyardPawns ? updateGraveyards(state, transitions, spendGraveyardPawns) : state.graveyards,
+    graveyards: track ? updateGraveyards(state, transitions, graveyardSpend) : state.graveyards,
   };
 
   if (chessdleTarget) {
@@ -891,6 +980,9 @@ function hasSurvivingTurn(state: GameState, checkYellowSelfMate = true): boolean
   const player = state.turn;
   if (!state.board.kingSquares(player).length) return false;
   if (!state.board.kingSquares(opponent(player)).length) return true;
+  if (needsStartRotation(state)) {
+    return rotationDirections.some(direction => hasSurvivingTurn(afterStartRotation(state, direction), checkYellowSelfMate));
+  }
   if (hasPendingPromotionFor(state.board, state.pendingPromotions, player)) {
     for (const promoted of expandTurnPromotions(state, promotionKinds)) {
       if (hasSurvivingTurn(promoted, checkYellowSelfMate)) return true;
@@ -937,6 +1029,18 @@ export function applyAction(state: GameState, action: Action, random: () => numb
     });
     return startTurn(resolvedChessdle, random);
   }
+  if (needsStartRotation(state) && gameStatus(state).type === 'playing'
+    && action?.type === 'rotateBoard' && rotationDirections.includes(action.direction)) {
+    return startTurn(Object.freeze({
+      ...afterStartRotation(state, action.direction),
+      sequence: state.sequence + 1,
+      cardEscape: false,
+      effectRemovals: Object.freeze([]),
+      effectMoves: Object.freeze([]),
+      effectBursts: Object.freeze([]),
+    }), random);
+  }
+  if (needsStartRotation(state) || action?.type === 'rotateBoard') throw new Error('Illegal action for ' + state.turn);
   const pending = nextPromotion(state);
   if (pending && action?.type === 'promote' && action.square === pending.square && promotionKinds.includes(action.promotion)) {
     const promoted = Object.freeze({
@@ -952,7 +1056,10 @@ export function applyAction(state: GameState, action: Action, random: () => numb
     return promoted.pendingCharlieHorses && !nextTurnPromotion(promoted) ? startTurn(promoted, random) : promoted;
   }
   if (!pending && action && action.type !== 'promote' && action.type !== 'resolveChessdle') {
-    for (const { action: accepted, enPassantCapture, moverColor, grantPlayerEffect, spentPlayerEffects, transitions, chessdleTarget, spendGraveyardPawns, darkBargainKing, ...next } of legalPlans(state, action)) {
+    for (const {
+      action: accepted, enPassantCapture, moverColor, grantPlayerEffect, spentPlayerEffects, transitions, chessdleTarget,
+      graveyardSpend, darkBargainKing, ...next
+    } of legalPlans(state, action)) {
       const actor = state.turn;
       const other = opponent(actor);
       let hands = state.hands;
@@ -993,7 +1100,7 @@ export function applyAction(state: GameState, action: Action, random: () => numb
         ...state, ...next, board, castling, hands, playerEffects, pendingYellowKings,
         yellowWon: false, checkmateWinner: null, cardEscape: false, chessdle: null, pendingCharlieHorses: undefined,
         pendingPromotions: promotionQueue(board, state.pendingPromotions, beforeYellowTransitions),
-        graveyards: updateGraveyards(state, beforeYellowTransitions, spendGraveyardPawns),
+        graveyards: updateGraveyards(state, beforeYellowTransitions, graveyardSpend),
         turn: other, ply: state.ply + 1, sequence: state.sequence + 1,
       };
       const boardBeforeYellow = board;
@@ -1022,7 +1129,7 @@ export function applyAction(state: GameState, action: Action, random: () => numb
         effectRemovals: Object.freeze(effectRemovals.map(event => Object.freeze(event))),
         chessdle: pendingChessdle,
         pendingPromotions: promotionQueue(board, state.pendingPromotions, transitions),
-        graveyards: updateGraveyards(state, transitions, spendGraveyardPawns),
+        graveyards: updateGraveyards(state, transitions, graveyardSpend),
       };
 
       if (!pendingChessdle && bothPlayersHaveKings(board)) {

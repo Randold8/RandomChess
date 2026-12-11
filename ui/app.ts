@@ -1,10 +1,10 @@
 import {
-  actualZombiesCard, adjacent, applyAction, areAdjacent, boardRotationCard, charlieHorseCard, checkedKingSquares, chessdleCard, darkBargainCard, expansionCard, gameStatus, gutsAndGloryCard, holyHellCard, ilVaticanoCard, isSquare, kingMeCard, opponent,
-  jailCard, jailSquares, Jumper, legalActions, lowerTileCard, matriarchyCard, mindControlCard, moveTheGoalpostCard, offWithTheirHeadsCard, paintedRoseSquares, paintTheRosesCard, pieceAt, piggybackCard, preciousSilverCard, princeAndPauperCard, raiseTileCard, rotateSquare,
-  secretHandshakeCard, squareAt, squareCoordinates, starredRookTarget, starsCard, suddenlyBishopCard, throughTheLookingGlassCard, topsyTurvyEffect, ultimatumCard, ultimatumRay, ultimatumSquares, ultimatumStrikeRay,
-  timewayAidCard, timewayDeadline, vowAbstentionEffect, vowOfAbsolutionCard,
+  actualZombiesCard, adjacent, applyAction, areAdjacent, boardRotationCard, charlieHorseCard, checkedKingSquares, chessdleCard, darkBargainCard, expansionCard, gameStatus, graveRobberyCard, graveRobberyPiece, gutsAndGloryCard, holyHellCard, ilVaticanoCard, isSquare, kingMeCard, opponent,
+  jailCard, jailSquares, Jumper, legalActions, lowerTileCard, lowerTileOnce, matriarchyCard, mindControlCard, moveTheGoalpostCard, offWithTheirHeadsCard, paintedRoseSquares, paintTheRosesCard, pieceAt, piggybackCard, preciousSilverCard, princeAndPauperCard, raiseTileCard, rotateSquare,
+  secretHandshakeCard, squareAt, squareCoordinates, starredRookTarget, starsCard, suddenlyBishopCard, threePawnsInATrenchcoatCard, throughTheLookingGlassCard, topsyTurvyEffect, ultimatumCard, ultimatumRay, ultimatumSquares, ultimatumStrikeRay,
+  endRotationChoices, timewayAidCard, timewayDeadline, vowAbstentionEffect, vowOfAbsolutionCard,
 } from '../src/engine.ts';
-import type { Action, Board, Card, CardAction, Color, EffectBurst, EffectMove, GameState, Movement, Piece, PieceColor, PieceView, Promotion, ScheduledEffect, Square, TerrainChanges } from '../src/engine.ts';
+import type { Action, Board, Card, CardAction, Color, EffectBurst, EffectMove, GameState, Movement, Piece, PieceColor, PieceView, Promotion, RotationDirection, ScheduledEffect, Square, TerrainChanges } from '../src/engine.ts';
 import { connectBoardDrag, connectCameraDrag } from './board-drag.ts';
 import type { SettleDrop } from './board-drag.ts';
 import { illustration } from './illustrations.ts';
@@ -15,10 +15,12 @@ import type { BoardFrame, DisplayPiece, PieceTravel, TileHighlight, TileTarget }
 import { starsSeed } from './stars-motion.ts';
 import { gameTopsyMaterial, setPawnCoatStyle } from './topsy-material.ts';
 import { ultimatumDuration, ultimatumHeading, ultimatumMotion } from './ultimatum-motion.ts';
+import { pawnSpillDuration, pawnSpillPose, trenchcoatSpills } from './trenchcoat-motion.ts';
+import type { PawnSpill } from './trenchcoat-motion.ts';
 import { headPopDuration, headPopTiming, paradoxBlastDuration, simulateCaptureKnockback, simulateHeadRoll, simulateKingShatter } from './king-shatter.ts';
 import { terrainHeight } from './board-meshes.ts';
 import type { FragmentMesh } from './board-meshes.ts';
-import { advanceKnightAppearances, advanceKnightMove, knightMoveDuration, knightRoute } from './knight-motion.ts';
+import { advanceKnightAppearances, advanceKnightMove, knightLastYaw, knightMoveDuration, knightRoute } from './knight-motion.ts';
 import type { KnightAppearances } from './knight-motion.ts';
 import { buildStrikeLeg, buildTravelLegs, flatTravelKeyframes, sampleLeg, sampleLegIntervals, unwrappedLegs } from './wrap-motion.ts';
 import type { TravelLeg } from './wrap-motion.ts';
@@ -56,12 +58,12 @@ const cardInfo: Readonly<Record<string, CardInfo | undefined>> = {
   },
   topsyTurvy: { name: 'Topsy Turvy', targetHint: 'Choose an unmarked pawn of either color.', description: 'Make a pawn of either color move diagonally and capture straight ahead.', targeting: 'single' },
   [raiseTileCard]: { name: 'Raise Tile', targetHint: 'Choose a highlighted tile to raise.', description: 'Raise a tile by one level.', targeting: 'single' },
-  [lowerTileCard]: { name: 'Lower Tile', targetHint: 'Choose a highlighted tile to lower.', description: 'Lower a tile by one level.', targeting: 'single' },
+  [lowerTileCard]: { name: 'Lower Tile', targetHint: 'Choose the first tile to lower.', nextTargetHint: 'Choose the second tile to lower.', description: 'Select a tile to lower, twice. Lowering a pit removes it and any piece on it.', targeting: 'sequence' },
   [holyHellCard]: { name: 'Holy Hell', targetHint: 'Play the card to activate Holy Hell for the rest of the game.', description: 'For the rest of the game, each en passant capture you make destroys a random enemy king.', targeting: 'confirm' },
-  [jailCard]: { name: 'Jail', description: 'Send a piece to an isolated tile.', targeting: 'single' },
-  [expansionCard]: { name: 'Expansion', targetHint: 'Choose a highlighted space to add a tile.', description: 'Add a playable tile along any open edge.', targeting: 'single' },
+  [jailCard]: { name: 'Jail', description: 'Jail a non-royal piece for six turns. It returns to its original tile or the nearest available tile.', targeting: 'single' },
+  [expansionCard]: { name: 'Expansion', targetHint: 'Choose a row or column to build.', description: 'Add a full row along an edge, filling gaps in any partial row.', targeting: 'single' },
   [moveTheGoalpostCard]: { name: 'Move the Goalpost', description: 'Extend the zone of promotion for your pieces by one tile toward your side of the board.', targeting: 'confirm' },
-  [matriarchyCard]: { name: 'Matriarchy', targetHint: 'Choose one of your queens to turn into a king.', description: 'Turn one of your queens into another king.', targeting: 'single' },
+  [matriarchyCard]: { name: 'Matriarchy', targetHint: 'Choose one of your queens to crown.', description: 'Give one of your queens king status. She keeps her queen moves.', targeting: 'single' },
   [princeAndPauperCard]: { name: 'Prince and Pauper', targetHint: 'Choose one of your pawns to promote.', nextTargetHint: 'Choose one of your kings to turn into a pawn.', description: 'Turn one of your pawns into a king and one of your kings into a pawn.', targeting: 'sequence' },
   [secretHandshakeCard]: { name: 'Secret Handshake', targetHint: 'Play the card to crown the rook the next time you castle.', description: 'The next time you castle, the rook gains king status and keeps its rook moves.', targeting: 'confirm' },
   [gutsAndGloryCard]: { name: 'Guts and Glory', targetHint: 'Choose one of your rooks that has made a capture.', description: 'Crown one of your rooks that has captured a piece this game.', targeting: 'single' },
@@ -80,9 +82,17 @@ const cardInfo: Readonly<Record<string, CardInfo | undefined>> = {
     name: 'Paint the Roses', targeting: 'batch', fixedTarget: true,
     description: 'Paint one or two tiles next to your queen red. Enemies can pass over them but cannot land there until she moves.',
   },
-  [boardRotationCard]: { name: 'Three-Ring Circus', targetHint: 'Play the card to start the four-turn rotation.', description: 'Rotate the board 90° clockwise at the end of four turns.', targeting: 'confirm' },
-  [chessdleCard]: { name: 'Chessdle', targetHint: 'Choose an enemy piece to put at stake.', description: 'Challenge your opponent to a game of Chessdle. Select a piece of theirs to destroy if they lose.', targeting: 'single' },
+  [boardRotationCard]: { name: 'Three-Ring Circus', targetHint: 'Play the card to choose your first rotation.', description: 'For six turns, choose a quarter-turn at the start and end of your turns. The board then returns to normal.', targeting: 'confirm' },
+  [chessdleCard]: { name: 'Chessdle', targetHint: 'Choose an enemy piece to put at stake.', description: 'Your opponent has five guesses to solve your pattern and save the piece you choose.', targeting: 'single' },
   [actualZombiesCard]: { name: 'Actual Zombies', description: 'Raise up to three pawns from your graveyard as zombie pawns on their starting line. They die upon capturing.', targeting: 'batch' },
+  [threePawnsInATrenchcoatCard]: {
+    name: 'Three Pawns in a Trenchcoat', targeting: 'batch', fixedTarget: true,
+    description: 'Merge three friendly pawns into a king. Choose the pawn that will wear the disguise and two pawns next to it. When captured, the pawns spill onto the nearest empty tiles.',
+  },
+  [graveRobberyCard]: {
+    name: 'Grave Robbery', targeting: 'single', targetHint: 'Choose an empty tile on your back rank.',
+    description: 'Steal the highest-value piece from your opponent’s graveyard and raise it as a zombie on your back rank.',
+  },
   [preciousSilverCard]: { name: 'Precious Silver', description: 'Sacrifice a bishop to turn an orthogonally adjacent enemy piece to your color.', targetHint: 'Choose a bishop to sacrifice.', nextTargetHint: 'Choose an adjacent enemy piece to convert.', targeting: 'sequence' },
   [starsCard]: { name: 'Stars', description: 'Mark an enemy for one of your rooks. The rook may capture only that piece and takes a one-tile orthogonal step after moving until the marked piece is gone.', targetHint: 'Choose one of your rooks.', nextTargetHint: 'Choose an enemy piece to mark.', targeting: 'sequence' },
   [mindControlCard]: { name: 'Mind Control', description: 'Make a move as an enemy piece.', targetHint: 'Choose an enemy piece to move.', nextTargetHint: 'Choose a highlighted destination.', targeting: 'sequence' },
@@ -150,6 +160,7 @@ const blackGraveyard = byId('graveyard-black');
 const promotionDialog = byId<HTMLDialogElement>('promotion');
 const promotionTitle = byId('promotion-title');
 const promotionOptions = byId('promotion-options');
+const rotationDialog = byId<HTMLDialogElement>('circus-rotation');
 const cancelPromotion = byId<HTMLButtonElement>('cancel-promotion');
 const chessdleDialog = createChessdleDialog(byId<HTMLDialogElement>('chessdle'));
 
@@ -166,7 +177,7 @@ type OnlineControls = {
   draw?: RandomMatchView;
   canSubmit(): boolean;
   submit(action: Action): void;
-  createChessdle(target: Square, pattern: ChessdlePattern): void;
+  createChessdle(target: Square, pattern: ChessdlePattern, endRotation?: RotationDirection): void;
   replyChessdle(sequence: number, command: ChessdleReply): void;
 };
 let online: OnlineControls | null = null;
@@ -193,6 +204,7 @@ let focusedSquare: Square = 'e2';
 let cardSelected: Card | null = null;
 let selectedCardIndex: string | null = null;
 let cardSelection: Square[] = [];
+let lowerTilePreview: { square: Square; board: Board; animating: boolean; queued?: CardAction } | null = null;
 let aimPointer: { x: number; y: number; square?: Square } | null = null;
 let inspectedSquare: Square | null = null;
 let handPreview: HTMLButtonElement | null = null;
@@ -307,12 +319,20 @@ function buildBoard(visible: readonly Square[]) {
 }
 
 function queueBoardFocus() {
-  if (!scene || focusUpdate) return;
+  if (focusUpdate || (!scene && cardSelected !== expansionCard)) return;
   focusUpdate = requestAnimationFrame(() => {
     focusUpdate = 0;
     const active = document.activeElement;
-    const visible = active?.matches('button[data-square]:focus-visible') && board.contains(active);
-    scene?.focusSquare(visible ? (active as HTMLButtonElement).dataset.square as Square : null);
+    const focused = active instanceof HTMLButtonElement && active.matches('[data-square]:focus-visible') && board.contains(active)
+      ? active : null;
+    if (scene) scene.focusSquare(focused ? focused.dataset.square as Square : null);
+    else if (cardSelected === expansionCard) {
+      const hovered = board.querySelector<HTMLButtonElement>('[data-expansion-edge]:hover');
+      const edge = hovered?.dataset.expansionEdge ?? focused?.dataset.expansionEdge;
+      for (const button of squares.values()) {
+        button.classList.toggle('expansion-aim', edge !== undefined && button.dataset.expansionEdge === edge);
+      }
+    }
   });
 }
 
@@ -329,6 +349,11 @@ function setBoardFocus(square: Square, focus = false) {
 
 function clearSelection() {
   cancelDrag();
+  if (lowerTilePreview?.animating) {
+    scene?.cancelAnimation();
+    finishTurnMotion = null;
+  }
+  lowerTilePreview = null;
   selected = null;
   cardSelected = null;
   selectedCardIndex = null;
@@ -383,6 +408,10 @@ function cardInstruction(card: Card): string {
     case 'sequence':
       return (cardSelection.length ? cardInfo[card]?.nextTargetHint : cardInfo[card]?.targetHint) ?? 'Choose a highlighted square.';
     case 'batch':
+      if (card === threePawnsInATrenchcoatCard) {
+        if (!cardSelection.length) return 'Choose a friendly pawn to wear the disguise.';
+        return cardSelection.length === 1 ? 'Choose the first neighboring pawn.' : 'Choose the second neighboring pawn.';
+      }
       if (card === actualZombiesCard) {
         if (!cardSelection.length) return 'Choose an empty square on your pawn starting rank.';
         return targetOptions().size ? 'Choose another square or play the card.' : 'Play the card to raise your selection.';
@@ -397,7 +426,11 @@ function cardInstruction(card: Card): string {
     case 'confirm':
       return cardInfo[card]?.targetHint ?? 'Play the card to confirm.';
     case 'single': {
-      if (card === jailCard) return 'Choose a piece to send to ' + squareLabel(jailSquares[state.turn]) + '.';
+      if (card === graveRobberyCard) {
+        const kind = graveRobberyPiece(state);
+        if (kind) return 'Choose an empty back-rank tile for your zombie ' + (pieceNames[kind] ?? kind) + '.';
+      }
+      if (card === jailCard) return 'Choose a non-royal piece to send to ' + squareLabel(rotateSquare(jailSquares[state.turn], state.board.orientation)) + '.';
       const hint = cardInfo[card]?.targetHint ?? 'Choose a highlighted piece.';
       return card === expansionCard && scene ? hint + ' Scroll to zoom out if needed.' : hint;
     }
@@ -609,7 +642,7 @@ function renderFlatStars(button: HTMLButtonElement, piece: DisplayPiece | null) 
   button.append(overlay);
 }
 
-function renderBoard(displayBoard = state.board, effects = status.type === 'playing' ? state.scheduledEffects : []) {
+function renderBoard(displayBoard = lowerTilePreview?.board ?? state.board, effects = status.type === 'playing' ? state.scheduledEffects : []) {
   const display: DisplayPiece[] = [];
   const tileTargets: TileTarget[] = [];
   const highlights = !boardBusy() ? new Map<Square, TileHighlight>() : undefined;
@@ -622,7 +655,19 @@ function renderBoard(displayBoard = state.board, effects = status.type === 'play
   if (cardSelected === paintTheRosesCard) {
     for (const square of cardSelection.slice(1)) paintedRoses.add(square);
   }
-  const visible = cardSelected === expansionCard ? [...displayBoard.tiles, ...targets.keys()] : displayBoard.tiles;
+  const expansionRows = cardSelected === expansionCard
+    ? displayBoard.expansionRows().filter(row => row.tiles.some(square => targets.has(square))) : [];
+  const expansionTargets = new Map(expansionRows.flatMap(({ tiles, horizontal }, edge) => {
+    const [file, rank] = squareCoordinates(tiles[0]);
+    const label = horizontal ? 'Build row ' + (rank + 1) : 'Build column ' + fileLabel(file);
+    const reversed = horizontal ? orientation === 'black' : orientation === 'white';
+    const last = tiles.length - 1;
+    return tiles.map((square, index) => [square, {
+      edge, label, direction: horizontal ? 'row' : 'column',
+      leading: index === (reversed ? last : 0), trailing: index === (reversed ? 0 : last),
+    }] as const);
+  }));
+  const visible = expansionRows.length ? [...displayBoard.tiles, ...expansionRows.flatMap(row => row.missing)] : displayBoard.tiles;
   buildBoard(visible);
   const preview = boardPreview();
   const pending = actions[0];
@@ -638,13 +683,14 @@ function renderBoard(displayBoard = state.board, effects = status.type === 'play
       }
     }
   }
-  const checkedKings = new Set(displayBoard === state.board
+  const checkedKings = new Set(displayBoard === state.board || displayBoard === lowerTilePreview?.board
     ? (status.type === 'playing' && status.inCheck ? checkedKingSquares(state)
       : status.type === 'checkmate' ? [...checkedKingSquares(state, 'white'), ...checkedKingSquares(state, 'black')] : [])
     : []);
   for (const [square, button] of squares) {
     const piece = preview.has(square) ? preview.get(square) : displayBoard.at(square);
     const selectable = targets.has(square);
+    const expansion = expansionTargets.get(square);
     const highlighted = selectable && (!aimingQueen || activeView.areAdjacent(aimingQueen, square));
     const isSelected = activeSquare === square || cardSelection.includes(square);
     const model = piece ? displayPiece(piece, square, knightAppearances, marks) : null;
@@ -655,17 +701,26 @@ function renderBoard(displayBoard = state.board, effects = status.type === 'play
     if (highlights && !ghost && (isSelected || last || inCheck)) {
       highlights.set(square, { selected: isSelected, last, inCheck });
     }
-    if (highlights && highlighted) {
-      tileTargets.push(ghost ? { square, kind: 'preview' } :
-        { square, kind: cardSelected ? 'card' : 'move', occupied: Boolean(piece) });
+    if (highlights && highlighted && !expansion) {
+      tileTargets.push({ square, kind: cardSelected ? 'card' : 'move', occupied: Boolean(piece) });
     }
+    if (expansion) {
+      button.dataset.expansionEdge = String(expansion.edge);
+      button.dataset.expansionDirection = expansion.direction;
+    } else {
+      delete button.dataset.expansionEdge;
+      delete button.dataset.expansionDirection;
+      button.classList.remove('expansion-aim');
+    }
+    button.classList.toggle('expansion-leading', expansion?.leading ?? false);
+    button.classList.toggle('expansion-trailing', expansion?.trailing ?? false);
     const terrain = displayBoard.terrainAt(square);
     button.dataset.terrain = terrain;
     button.style.setProperty('--tile-shift', tileScreenShift(terrain) + '%');
     button.classList.toggle('dark', (file + 7 - rank + displayBoard.orientation) % 2 !== 0);
     button.classList.toggle('tile-preview', ghost);
     button.classList.toggle('selected', isSelected);
-    button.classList.toggle('target', highlighted);
+    button.classList.toggle('target', highlighted && !expansion);
     button.classList.toggle('occupied', Boolean(piece));
     button.classList.toggle('can-drag', dragSources.has(square));
     button.classList.toggle('card-target', Boolean(cardSelected && highlighted));
@@ -676,7 +731,7 @@ function renderBoard(displayBoard = state.board, effects = status.type === 'play
     const starsTarget = piece && marks.rooks.get(piece.id);
     renderFlatStars(button, model);
 
-    let label = squareLabel(square) + ', ' + (piece ? piece.color + ' ' + (pieceNames[piece.kind] ?? piece.kind) : ghost ? 'add tile' : 'empty');
+    let label = squareLabel(square) + ', ' + (piece ? piece.color + ' ' + (pieceNames[piece.kind] ?? piece.kind) : ghost ? 'unbuilt' : 'empty');
     if (piece && personalNames.has(piece.id)) label += ', ' + personalNames.get(piece.id);
     if (model?.isKing && model.kind !== 'king') label += ', king status';
     if (model?.isZombie) label += ', zombie';
@@ -691,7 +746,8 @@ function renderBoard(displayBoard = state.board, effects = status.type === 'play
       if (displayBoard.isPromotionLine(square, color)) label += ', ' + color + ' promotion line';
       else if (displayBoard.isPromotionTile(square, color)) label += ', ' + color + ' promotion zone';
     }
-    if (selectable) label += cardSelected ? ', card target' : ', legal destination';
+    if (expansion) label += ', ' + expansion.label;
+    else if (selectable) label += cardSelected ? ', card target' : ', legal destination';
     if (model?.topsyTurvy) label += ', Topsy Turvy';
     if (isSelected) label += ', selected';
     button.setAttribute('aria-label', label);
@@ -708,8 +764,10 @@ function renderBoard(displayBoard = state.board, effects = status.type === 'play
   }
   scene?.show({
     pieces: display, targets: tileTargets, highlights, ultimatum, paintedRoses, tiles: displayBoard.tiles, terrain: displayBoard.terrain,
+    expansionRows: highlights ? expansionRows : undefined,
     orientation: displayBoard.orientation, view: orientation,
   });
+  if (expansionRows.length) queueBoardFocus();
 }
 
 function renderStatus() {
@@ -735,8 +793,11 @@ function renderStatus() {
     if (status.inCheck) notes.push('In check');
     if (state.playerEffects[state.turn].includes(secretHandshakeCard)) notes.push('Secret Handshake ready');
     if (state.playerEffects[state.turn].includes(throughTheLookingGlassCard)) notes.push('Looking-Glass active');
-    const remaining = state.scheduledEffects.filter(effect => effect.kind === boardRotationCard).length;
-    if (remaining) notes.push(remaining === 1 ? '1 rotation left' : remaining + ' rotations left');
+    const circus = state.scheduledEffects.find(effect => effect.kind === boardRotationCard);
+    if (circus) {
+      const remaining = circus.afterPly - state.ply;
+      notes.push('Three-Ring Circus · ' + remaining + (remaining === 1 ? ' turn left' : ' turns left'));
+    }
     if (notes.length) {
       detail.textContent = notes.join(' · ');
       detail.hidden = false;
@@ -853,10 +914,10 @@ function renderInspection() {
     heading.textContent = personalNames.get(piece.id) ?? type;
     const subtitle = document.createElement('p');
     subtitle.className = 'profile-type';
-    subtitle.textContent = type;
     const image = pieceSymbol(piece);
     image.classList.add('piece-portrait');
-    const { moves, captures, statuses } = pieceProfile(state, square, piece, squareLabel);
+    const { moves, captures, statuses, materialValue } = pieceProfile(state, square, piece, squareLabel);
+    subtitle.textContent = type + ' · ' + materialValue + (materialValue === 1 ? ' pawn' : ' pawns');
     if (starsOnBoard(board).targets.has(piece.id)) statuses.push('Marked by Stars.');
     const deadline = timewayDeadline(state.scheduledEffects, piece.id);
     if (deadline !== undefined) {
@@ -914,7 +975,7 @@ function showNextPlayedCard() {
   const next = playedCards.shift();
   if (!next) {
     playedCard.hidden = true;
-    if (state.chessdle || actions[0]?.type === 'promote') renderSelection();
+    if (state.chessdle || actions[0]?.type === 'promote' || actions[0]?.type === 'rotateBoard') renderSelection();
     return;
   }
   const label = document.createElement('p');
@@ -950,6 +1011,9 @@ function renderSelection() {
     });
   } else chessdleDialog.show(null);
   if (!promotionDialog.open && playedCard.hidden && !boardBusy() && canPlayTurn() && actions[0]?.type === 'promote') pickPromotion(actions);
+  if (!rotationDialog.open && playedCard.hidden && !boardBusy() && canPlayTurn() && actions[0]?.type === 'rotateBoard') {
+    pickRotation('Rotate at the start of your turn', [-1, 1], direction => submitAction({ type: 'rotateBoard', direction }));
+  }
 }
 
 function renderHistory() {
@@ -1013,13 +1077,18 @@ function renderGraveyards() {
 
 function describeAction(action: Action, next: GameState): string {
   if (action.type === 'pass') return 'Pass';
+  if (action.type === 'rotateBoard') return action.direction === 1 ? 'Rotate clockwise' : 'Rotate counterclockwise';
   if (action.type === 'resolveChessdle') return action.won ? 'Chessdle solved' : 'Chessdle lost';
   if (action.type === 'playCard') {
     const name = cardInfo[action.card]?.name ?? action.card;
     if (action.move) return name + ' · ' + describeMovement(action.move, next);
     if (action.summon && action.target) return name + ' · ' + moveLetters[action.summon] + squareLabel(action.target);
+    if (action.card === graveRobberyCard && action.target) {
+      const kind = graveRobberyPiece(state);
+      if (kind) return name + ' · Zombie ' + (pieceNames[kind] ?? kind) + ' on ' + squareLabel(action.target);
+    }
     if (action.card === jailCard && action.target) {
-      return name + ' · ' + squareLabel(action.target) + ' → ' + squareLabel(jailSquares[state.turn]);
+      return name + ' · ' + squareLabel(action.target) + ' → ' + squareLabel(rotateSquare(jailSquares[state.turn], state.board.orientation));
     }
     const squares = cardSquares(action);
     const separator = cardTargeting(action.card) === 'sequence' ? '–' : ', ';
@@ -1051,7 +1120,8 @@ function recordTurn(action: Action, next: GameState) {
   const previous = state.board;
   const previousKnights = knightAppearances;
   const description = describeAction(action, next);
-  const turns = (next.board.orientation - previous.orientation + 4) % 4;
+  const delta = next.board.orientation - previous.orientation;
+  const turns = (delta + 6) % 4 - 2;
   const yellowMoves = next.effectMoves.filter(event => event.effect === darkBargainCard);
   const charlieMoves = next.effectMoves.filter(event => event.effect === charlieHorseCard);
   const beforeCharlieBoard = charlieMoves[0]?.before ?? next.board;
@@ -1112,7 +1182,9 @@ function recordTurn(action: Action, next: GameState) {
   ];
   const charlieNotes = charlieMoves.map(move =>
     'Charlie horse ' + squareLabel(move.from) + (move.before.at(move.to) ? '×' : '–') + squareLabel(move.to));
-  const entry = description + suffix + (shattered.length ? ' · Holy Hell' : '') + (strikes.length ? ' · Ultimatum' : '')
+  const rotation = 'endRotation' in action ? action.endRotation : undefined;
+  const entry = description + suffix + (rotation ? rotation === 1 ? ' · Rotate clockwise' : ' · Rotate counterclockwise' : '')
+    + (shattered.length ? ' · Holy Hell' : '') + (strikes.length ? ' · Ultimatum' : '')
     + (paradoxes.length ? ' · Time paradox!' : timewayRemovals.length ? ' · Queen returned to the past' : '')
     + [...yellowNotes, ...charlieNotes].map(note => ' · ' + note).join('');
   history[ply] = history[ply] ? history[ply] + ' · ' + entry : entry;
@@ -1227,6 +1299,54 @@ function revealFlatYellowKings(arrivals: readonly Square[], done: () => void) {
   }
   cancelFlatTravel = clear;
   Promise.all(animations.map(animation => animation.finished)).then(() => {
+    clear();
+    done();
+  }, () => {});
+}
+
+function spillFlatPawns(spills: readonly PawnSpill[], done: () => void) {
+  const moving: { landing: HTMLButtonElement; glyph: HTMLElement; animation: Animation }[] = [];
+  for (const { from, to, delay } of spills) {
+    const origin = squares.get(from)?.getBoundingClientRect();
+    const landing = squares.get(to);
+    const original = landing?.querySelector<HTMLElement>('.piece');
+    if (!origin || !landing || !original?.animate) continue;
+    const destination = landing.getBoundingClientRect();
+    const endX = destination.left + destination.width / 2;
+    const endY = destination.top + destination.height / 2;
+    const dx = origin.left + origin.width / 2 - endX;
+    const dy = origin.top + origin.height / 2 - endY;
+    const frames = [0, 0.14, 0.3, 0.55, 0.78, 0.89, 1].map(offset => {
+      const { distance, lift } = pawnSpillPose(offset);
+      const x = dx * (1 - distance);
+      const y = dy * (1 - distance) - lift * destination.height;
+      return { offset, opacity: Math.min(1, offset / 0.14), transform: `translate(-50%, -50%) translate(${x}px, ${y}px)` };
+    });
+    const glyph = original.cloneNode(true) as HTMLElement;
+    const style = getComputedStyle(original);
+    glyph.classList.add('floating-piece');
+    glyph.style.fontSize = style.fontSize;
+    glyph.style.left = endX + 'px';
+    glyph.style.top = endY + 'px';
+    landing.classList.add('drag-source');
+    document.body.append(glyph);
+    const animation = glyph.animate(frames, { delay, duration: pawnSpillDuration, fill: 'both' });
+    moving.push({ landing, glyph, animation });
+  }
+  if (!moving.length) {
+    done();
+    return;
+  }
+  function clear() {
+    for (const { landing, glyph, animation } of moving) {
+      animation.cancel();
+      glyph.remove();
+      landing.classList.remove('drag-source');
+    }
+    cancelFlatTravel = null;
+  }
+  cancelFlatTravel = clear;
+  Promise.all(moving.map(({ animation }) => animation.finished)).then(() => {
     clear();
     done();
   }, () => {});
@@ -1489,6 +1609,8 @@ function presentTurn(action: Action, next: GameState, animateMovement = false, c
   const actor = state.turn;
   const previousEffects = state.scheduledEffects;
   const previousPlayerEffects = state.playerEffects;
+  const loweredSquare = action.type === 'playCard' && action.card === lowerTileCard ? action.target : undefined;
+  const previewed = loweredSquare && lowerTilePreview?.square === loweredSquare ? lowerTilePreview.board : undefined;
   const recorded = recordTurn(action, next);
   const { previous, previousKnights, beforeCharlieKnights, turns, shattered, headVictim } = recorded;
   const smooth = !prefersReducedMotion();
@@ -1498,19 +1620,25 @@ function presentTurn(action: Action, next: GameState, animateMovement = false, c
   const paradoxes = smooth ? recorded.paradoxes : [];
   const beforeCharlie = charlieMoves[0]?.before;
   const afterYellowBoard = beforeCharlie ?? next.board;
-  const beforeYellow = yellowMoves[0]?.before ?? (yellowArrivals.length
+  const afterYellowMoves = yellowArrivals.length
     ? afterYellowBoard.withChanges(Object.fromEntries(yellowArrivals.map(square => [square, null])))
-    : beforeCharlie);
+    : afterYellowBoard;
+  const beforeYellow = yellowMoves[0]?.before ?? (yellowArrivals.length ? afterYellowMoves : beforeCharlie);
   const beforeRotation = (paradoxes[0]?.before ?? beforeYellow)?.rotated(-turns) ?? recorded.beforeRotation;
   actions = status.type === 'playing' ? legalActions(next) : [];
   clearSelection();
   const renderer = scene;
   const tilesAdded = next.board.tiles.length > previous.tiles.length;
-  const startTerrain = previous.terrain;
-  const terrainChanged = beforeRotation.tiles.some(square => startTerrain[square] !== beforeRotation.terrain[square]);
+  const firstLowering = loweredSquare ? previewed ?? lowerTileOnce(previous, loweredSquare) : undefined;
+  const terrainStart = firstLowering ?? previous;
+  const terrainChanged = terrainStart.tiles.some(square => !beforeRotation.hasTile(square))
+    || beforeRotation.tiles.some(square => terrainStart.terrainAt(square) !== beforeRotation.terrainAt(square));
+  const animateFirstLowering = firstLowering && !previewed;
+  const terrainMotion = terrainChanged || animateFirstLowering;
   const victim = smooth ? headVictim : undefined;
   const strikes = smooth ? next.effectMoves.filter(event => event.effect === ultimatumCard) : [];
   const beforeStrike = strikes[0]?.before ?? beforeRotation;
+  const captureSpills = smooth ? trenchcoatSpills(previous, beforeStrike) : [];
   const strikeEffects = [...new Set([...previousEffects, ...next.scheduledEffects])];
   const strikeLegFor = (strike: EffectMove): TravelLeg => {
     const queen = strike.before.at(strike.from);
@@ -1531,6 +1659,20 @@ function presentTurn(action: Action, next: GameState, animateMovement = false, c
     if (restoreFocus) setBoardFocus(focusedSquare, true);
     complete?.();
   };
+  function animatePawnSpills(spills: readonly PawnSpill[], settled: Board, advance: () => void, appearances = beforeCharlieKnights) {
+    if (!spills.length) {
+      advance();
+      return;
+    }
+    turnMotion = 'moving';
+    if (renderer) {
+      renderer.spillPawns(sceneFrame(settled, next.scheduledEffects, appearances), spills, advance);
+    } else {
+      renderBoard(settled);
+      spillFlatPawns(spills, advance);
+    }
+    if (turnMotion) renderSelection();
+  }
   function animateCharlieHorses(index = 0, appearances = beforeCharlieKnights) {
     const move = charlieMoves[index];
     if (!move) {
@@ -1552,7 +1694,9 @@ function presentTurn(action: Action, next: GameState, animateMovement = false, c
       legs,
     }];
     const nextAppearances = advanceKnightMove(appearances, move.before, move.from, move.to);
-    const advance = () => animateCharlieHorses(index + 1, nextAppearances);
+    const settled = charlieMoves[index + 1]?.before ?? next.board;
+    const advance = () => animatePawnSpills(trenchcoatSpills(move.before, settled), settled,
+      () => animateCharlieHorses(index + 1, nextAppearances), nextAppearances);
     if (renderer) {
       renderer.movePieces(sceneFrame(move.before, next.scheduledEffects, appearances), travel, advance);
     } else {
@@ -1587,7 +1731,8 @@ function presentTurn(action: Action, next: GameState, animateMovement = false, c
     }
     turnMotion = 'moving';
     const travel: PieceTravel[] = [{ path: [move.from, move.to], leap: false }];
-    const advance = () => animateYellow(index + 1);
+    const settled = yellowMoves[index + 1]?.before ?? afterYellowMoves;
+    const advance = () => animatePawnSpills(trenchcoatSpills(move.before, settled), settled, () => animateYellow(index + 1));
     if (renderer) {
       renderer.movePieces(sceneFrame(move.before, next.scheduledEffects, beforeCharlieKnights), travel, advance);
     } else {
@@ -1609,7 +1754,7 @@ function presentTurn(action: Action, next: GameState, animateMovement = false, c
     } else blastFlat(blast, advance);
     if (turnMotion) renderSelection();
   }
-  const hasMotion = turns || terrainChanged || shattered.length || travel.length || strikes.length || victim
+  const hasMotion = turns || terrainMotion || shattered.length || travel.length || strikes.length || victim || captureSpills.length
     || yellowMoves.length || yellowArrivals.length || charlieMoves.length || paradoxes.length;
   if (renderer && (tilesAdded || (smooth && hasMotion))) {
     const destination = sceneFrame(beforeRotation, next.scheduledEffects, beforeCharlieKnights);
@@ -1620,10 +1765,19 @@ function presentTurn(action: Action, next: GameState, animateMovement = false, c
       turnMotion = 'rotating';
       renderer.spin(destination, turns, () => animateParadoxes());
     };
+    const animateTerrain = (to: BoardFrame, done: () => void) => {
+      turnMotion = 'sliding';
+      const start = sceneFrame(terrainStart, previousEffects, previousKnights);
+      const finish = () => {
+        if (terrainChanged) renderer.slide(start, to, done);
+        else done();
+      };
+      if (animateFirstLowering) renderer.slide(sceneFrame(previous, previousEffects, previousKnights), start, finish);
+      else finish();
+    };
     const animateBoard = () => {
-      if (terrainChanged && !strikes.length) {
-        turnMotion = 'sliding';
-        renderer.slide(destination, startTerrain, () => {
+      if (terrainMotion && !strikes.length) {
+        animateTerrain(destination, () => {
           if (turns) {
             spin();
             renderSelection();
@@ -1651,14 +1805,14 @@ function presentTurn(action: Action, next: GameState, animateMovement = false, c
       }
       turnMotion = 'striking';
       renderer!.strikeUltimatum(sceneFrame(strike.before, strikeEffects), { ...strike, leg: strikeLegFor(strike) }, () => {
-        animateStrikes(index + 1);
+        const settled = strikes[index + 1]?.before ?? beforeRotation;
+        animatePawnSpills(trenchcoatSpills(strike.before, settled), settled, () => animateStrikes(index + 1));
         if (turnMotion) renderSelection();
       });
     }
     const animateEffects = () => {
-      if (strikes.length && terrainChanged) {
-        turnMotion = 'sliding';
-        renderer.slide(firstStrike, startTerrain, () => {
+      if (strikes.length && terrainMotion) {
+        animateTerrain(firstStrike, () => {
           animateStrikes();
           if (turnMotion) renderSelection();
         });
@@ -1671,13 +1825,14 @@ function presentTurn(action: Action, next: GameState, animateMovement = false, c
       } else animateStrikes();
     };
     const animateSequence = () => {
+      const afterMovement = () => animatePawnSpills(captureSpills, beforeStrike, animateEffects);
       if (!travel.length) {
-        animateEffects();
+        afterMovement();
         return;
       }
       turnMotion = 'moving';
       renderer.movePieces(movingFrom, travel, () => {
-        animateEffects();
+        afterMovement();
         if (turnMotion) renderSelection();
       });
     };
@@ -1687,7 +1842,8 @@ function presentTurn(action: Action, next: GameState, animateMovement = false, c
     });
     if (fitted) turnMotion = 'fitting';
     else if (smooth && hasMotion) animateSequence();
-  } else if (!renderer && (travel.length || strikes.length || victim || yellowMoves.length || yellowArrivals.length || charlieMoves.length || paradoxes.length)) {
+  } else if (!renderer && (travel.length || strikes.length || victim || captureSpills.length
+    || yellowMoves.length || yellowArrivals.length || charlieMoves.length || paradoxes.length)) {
     function animateStrikes(index = 0) {
       const strike = strikes[index];
       if (!strike) {
@@ -1695,7 +1851,10 @@ function presentTurn(action: Action, next: GameState, animateMovement = false, c
         return;
       }
       turnMotion = 'striking';
-      strikeFlat(strike, strikeEffects, strikeLegFor(strike), () => animateStrikes(index + 1));
+      strikeFlat(strike, strikeEffects, strikeLegFor(strike), () => {
+        const settled = strikes[index + 1]?.before ?? beforeRotation;
+        animatePawnSpills(trenchcoatSpills(strike.before, settled), settled, () => animateStrikes(index + 1));
+      });
       if (turnMotion) renderSelection();
     }
     finishTurnMotion = done;
@@ -1705,7 +1864,8 @@ function presentTurn(action: Action, next: GameState, animateMovement = false, c
       popFlatPieceHead(victim.square, previous, animateStrikes);
     } else {
       turnMotion = 'moving';
-      if (!travel.length || !moveFlatPieces(travel, animateStrikes)) animateStrikes();
+      const afterMovement = () => animatePawnSpills(captureSpills, beforeStrike, animateStrikes);
+      if (!travel.length || !moveFlatPieces(travel, afterMovement)) afterMovement();
     }
   }
   if (completed) return;
@@ -1739,6 +1899,51 @@ function cancelPendingDrop() {
 
 function commit(action: Action, settle?: SettleDrop) {
   if (!canPlayTurn() || boardBusy()) return;
+  if ('endRotation' in action && action.endRotation !== undefined) {
+    const title = action.type === 'playCard' && action.card === boardRotationCard
+      ? 'Choose the first Circus rotation' : 'Rotate at the end of your turn';
+    pickRotation(title, endRotationChoices(state, actions, action),
+      direction => submitAction({ ...action, endRotation: direction }), true);
+    return;
+  }
+  submitAction(action, settle);
+}
+
+function pickRotation(title: string, directions: readonly RotationDirection[], choose: (direction: RotationDirection) => void, canCancel = false) {
+  byId('circus-rotation-title').textContent = title;
+  const options = ([-1, 1] as const).map(direction => {
+    const button = document.createElement('button');
+    button.className = 'button button-outline';
+    button.textContent = direction === 1 ? 'Clockwise' : 'Counterclockwise';
+    button.disabled = !directions.includes(direction);
+    button.onclick = () => {
+      rotationDialog.close();
+      choose(direction);
+    };
+    return button;
+  });
+  const cancel = () => {
+    rotationDialog.close();
+    clearSelection();
+    renderSelection();
+  };
+  if (canCancel) {
+    const button = document.createElement('button');
+    button.className = 'button button-outline';
+    button.textContent = 'Cancel';
+    button.onclick = cancel;
+    options.push(button);
+  }
+  rotationDialog.oncancel = event => {
+    event.preventDefault();
+    if (canCancel) cancel();
+  };
+  byId('circus-rotation-options').replaceChildren(...options);
+  rotationDialog.showModal();
+}
+
+function submitAction(action: Action, settle?: SettleDrop) {
+  if (!canPlayTurn() || boardBusy()) return;
   if (action.type === 'playCard' && action.card === chessdleCard && action.target) {
     const target = action.target;
     cardSelection = [];
@@ -1746,7 +1951,7 @@ function commit(action: Action, settle?: SettleDrop) {
     chessdleDialog.edit(state.turn, squareLabel(target), pattern => {
       if (!canPlayTurn() || boardBusy()) return;
       if (online) {
-        online.createChessdle(target, pattern);
+        online.createChessdle(target, pattern, action.endRotation);
         clearSelection();
         renderGame();
         return;
@@ -1770,7 +1975,11 @@ function commit(action: Action, settle?: SettleDrop) {
   if (online) {
     online.submit(action);
     startDrop(settle);
-    if (!pendingDrop) clearSelection();
+    if (!pendingDrop) {
+      const preview = action.type === 'playCard' && action.card === lowerTileCard ? lowerTilePreview : null;
+      clearSelection();
+      lowerTilePreview = preview;
+    }
     renderGame();
   } else {
     const next = applyAction(state, action);
@@ -1815,6 +2024,7 @@ function resetMatchPresentation() {
   playedCard.hidden = true;
   previewHandCard(null);
   if (promotionDialog.open) promotionDialog.close('cancel');
+  if (rotationDialog.open) rotationDialog.close('cancel');
   clearSelection();
 }
 
@@ -1858,7 +2068,10 @@ export function closeOnlineMatch() {
 }
 
 export function refreshOnlineControls() {
-  if (online?.canSubmit()) cancelPendingDrop();
+  if (online?.canSubmit()) {
+    cancelPendingDrop();
+    if (!cardSelected) lowerTilePreview = null;
+  }
   renderHand();
   renderSelection();
 }
@@ -1866,7 +2079,7 @@ export function refreshOnlineControls() {
 function pickPiece(title: string, color: Color, choices: readonly { action: Action; kind: Promotion }[], required = false) {
   promotionTitle.textContent = title;
   cancelPromotion.hidden = required;
-  promotionOptions.replaceChildren(...choices.map(({ action, kind }) => {
+  promotionOptions.replaceChildren(...choices.filter(({ kind }, index) => choices.findIndex(choice => choice.kind === kind) === index).map(({ action, kind }) => {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'button button-outline';
@@ -1899,10 +2112,28 @@ promotionDialog.addEventListener('cancel', event => {
   if (cancelPromotion.hidden) event.preventDefault();
 });
 
+function previewLowerTile(square: Square) {
+  lowerTilePreview = { square, board: lowerTileOnce(state.board, square), animating: false };
+  if (scene && !prefersReducedMotion()) {
+    const preview = lowerTilePreview;
+    preview.animating = true;
+    finishTurnMotion = () => {
+      preview.animating = false;
+      finishTurnMotion = null;
+      if (preview.queued) commit(preview.queued);
+      else renderSelection();
+    };
+    scene.slide(sceneFrame(state.board), sceneFrame(preview.board), finishTurnMotion);
+  }
+  renderSelection();
+}
+
 function selectCardSquare(card: Card, square: Square) {
+  if (lowerTilePreview?.queued) return;
   const targeting = cardTargeting(card);
   const choices = targetOptions().get(square);
-  if (cardSelection.includes(square) && (card !== mindControlCard || !choices?.length)) {
+  const canRepeat = card === mindControlCard || card === lowerTileCard;
+  if (cardSelection.includes(square) && (!canRepeat || !choices?.length)) {
     cardSelection = cardInfo[card]?.fixedTarget && square === cardSelection[0]
       ? [] : cardSelection.filter(selected => selected !== square);
     renderSelection();
@@ -1921,7 +2152,16 @@ function selectCardSquare(card: Card, square: Square) {
     return;
   }
   cardSelection.push(square);
+  if (card === lowerTileCard && cardSelection.length === 1) {
+    previewLowerTile(square);
+    return;
+  }
   if (targeting !== 'batch' && cardSelection.length === cardSquares(action).length) {
+    if (lowerTilePreview?.animating) {
+      lowerTilePreview.queued = action;
+      renderSelection();
+      return;
+    }
     commit(action);
     return;
   }
@@ -1997,7 +2237,12 @@ const cancelDrag = connectBoardDrag(board, {
     if (!renderer) return;
     return {
       move: (x, y, target) => renderer.drag(source, x, y, target),
-      settle: (x, y, target, progress) => renderer.settleDrag(x, y, target.dataset.square as Square, progress),
+      settle(x, y, target) {
+        const destination = target.dataset.square as Square;
+        const { board } = state;
+        const yaw = board.at(source)?.kind === 'knight' ? knightLastYaw(board, source, destination) : undefined;
+        return progress => renderer.settleDrag(x, y, destination, progress, yaw);
+      },
       remove: () => renderer.endDrag(),
     };
   },
@@ -2030,7 +2275,7 @@ function returnCamera() {
 const cancelCameraDrag = connectCameraDrag(stage, {
   enabled: () => scene !== null,
   begin() {
-    if (!scene || turnMotion || pendingDrop || promotionDialog.open) return false;
+    if (!scene || turnMotion || pendingDrop || lowerTilePreview?.animating || promotionDialog.open) return false;
     scene.cancelAnimation();
     cancelDrag();
     cameraMotion = 'held';
@@ -2053,6 +2298,7 @@ board.addEventListener('pointerover', event => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-square]');
   const square = button?.dataset.square as Square | undefined;
   scene?.hoverSquare(square ?? null);
+  if (!scene && cardSelected === expansionCard) queueBoardFocus();
   if (square) inspectSquare(square);
 });
 board.addEventListener('pointermove', event => {
@@ -2062,6 +2308,7 @@ board.addEventListener('pointermove', event => {
 });
 board.addEventListener('pointerleave', () => {
   scene?.hoverSquare(null);
+  if (!scene && cardSelected === expansionCard) queueBoardFocus();
   aimPointer = null;
   updateCardAim();
 });
@@ -2161,7 +2408,8 @@ cancelSelection.addEventListener('click', () => {
 });
 
 passTurn.addEventListener('click', () => {
-  if (!passTurn.hidden) commit({ type: 'pass' });
+  const pass = actions.find(action => action.type === 'pass');
+  if (!passTurn.hidden && pass) commit(pass);
 });
 
 document.addEventListener('keydown', event => {

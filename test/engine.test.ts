@@ -308,7 +308,7 @@ test('a jump must leave a safe king while a card can leave the last king exposed
   assert.throws(() => applyAction(pinned, { type: 'jump', from: 'c3', path: ['e5'] }), /Illegal action/);
 });
 
-test('Matriarchy spends a turn and transforms only the player’s own queen', () => {
+test('Matriarchy spends a turn and crowns only the player’s own queen', () => {
   const state = createPosition({
     a1: white('king'), h8: black('king'), h7: black('queen'),
     c2: { ...white('queen'), id: 'royal', effects: [{ kind: topsyTurvyEffect }] },
@@ -320,7 +320,8 @@ test('Matriarchy spends a turn and transforms only the player’s own queen', ()
   assert.throws(() => applyAction(moved, { ...card, target: 'h7' }), /Illegal action/);
   const played = applyAction(moved, { ...card, target: 'c3' });
   const king = pieceAt(played, 'c3')!;
-  assertPiece(king, white('king'));
+  assertPiece(king, white('queen'));
+  assert.equal(king.isKing, true);
   assert.equal(king.id, queen.id);
   assert.deepEqual(king.effects, queen.effects);
   assert.equal(played.board.hasMoved(king.id), true);
@@ -330,6 +331,8 @@ test('Matriarchy spends a turn and transforms only the player’s own queen', ()
   assert.equal(played.ply, moved.ply + 1);
   assert.equal(played.turn, 'black');
   assert.deepEqual(played.hands.white, []);
+  const reply = move(played, 'g8', 'f8');
+  assert.equal(pieceAt(move(reply, 'c3', 'c6'), 'c6'), king);
 });
 
 test('a king can capture a king, and a pawn can capture the last king while promoting', () => {

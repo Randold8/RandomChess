@@ -1,6 +1,6 @@
 import {
   Board, charlieHorseCasters, Pawn, legalPieceMovesFrom, opponent, squareAt, squareCoordinates, starredRookTarget,
-  throughTheLookingGlassCard, topsyTurvyEffect, vowAbstentionEffect,
+  threePawnsInATrenchcoatCard, throughTheLookingGlassCard, topsyTurvyEffect, vowAbstentionEffect,
 } from '../src/engine.ts';
 import type { GameState, Piece, Square } from '../src/engine.ts';
 
@@ -69,6 +69,10 @@ export function pieceProfile(state: GameState, from: Square, piece: Piece, label
   }
   else if (piece.isKing) statuses.push(piece.kind === 'king' ? 'Royal piece.' : 'Has king status and keeps its own movement.');
   if (piece.isZombie) statuses.push('Zombie. Dies after making a capture.');
+  if (piece.effects.some(effect => effect.kind === threePawnsInATrenchcoatCard)) {
+    statuses.push('Three Pawns in a Trenchcoat. The pawns spill out when this piece is captured.');
+  }
+  if (piece.isJailed) statuses.push('Jailed. Cannot move or be captured until released.');
   if (piece.effects.some(effect => effect.kind === topsyTurvyEffect)) statuses.push('Topsy Turvy.');
   if (piece.effects.some(effect => effect.kind === vowAbstentionEffect)) statuses.push('Vow of Absolution. Cannot capture or give check.');
   if (marked) statuses.push('Stars. Only captures the marked piece on ' + label(marked) + ' and takes an orthogonal step after moving.');
@@ -80,5 +84,5 @@ export function pieceProfile(state: GameState, from: Square, piece: Piece, label
   if (piece.color !== 'yellow' && state.playerEffects[piece.color].includes(throughTheLookingGlassCard)) {
     statuses.push('Through the Looking-Glass. Wraps across the left and right edges.');
   }
-  return { moves, captures, statuses };
+  return { moves, captures, statuses, materialValue: piece.materialValue };
 }

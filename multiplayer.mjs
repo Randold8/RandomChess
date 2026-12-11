@@ -296,7 +296,7 @@ export function attachMultiplayer(server, basePath = '') {
     requireCondition(color === match.state.turn, 'It is not your turn.');
     if (message.type === 'chessdleCreate') {
       requireCondition(isSquare(message.target) && isChessdlePattern(message.pattern), 'Choose a piece and five Chessdle symbols.');
-      acceptAction(room, { type: 'playCard', card: chessdleCard, target: message.target }, message.pattern);
+      acceptAction(room, { type: 'playCard', card: chessdleCard, target: message.target, endRotation: message.endRotation }, message.pattern);
       return;
     }
     const round = match.chessdle;

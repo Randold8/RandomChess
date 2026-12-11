@@ -111,7 +111,7 @@ export class Jumper extends Piece<Color> {
       }
       if (!jumped || board.blocksTravel(from, jumped)) continue;
       const target = occupant(jumped);
-      if (!target || target.color === this.color || target.color === 'yellow') continue;
+      if (!target || target.isJailed || target.color === this.color || target.color === 'yellow') continue;
 
       let landing = board.offset(jumped, fileStep, rankStep);
       while (landing && !occupant(landing)) {
